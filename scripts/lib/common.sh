@@ -205,12 +205,52 @@ metadata_has() {
     [[ "$1" == *"$field,"* || "$1" == *"$field}"* ]]
 }
 
+# metadata_get <json> <key>
+# Prints the value of a key, or nothing if it isn't there.
+metadata_get() {
+    sed -nE "s/.*[{,]\"$2\":\"?([^\",}]*).*/\1/p" <<< "$1"
+}
+
+# file_sha256 <path>
+# Sets FILE_SHA256 to the checksum of a file's content. Each file is read
+# only once per batch, unless it changes in the meantime.
+declare -A SHA256_CACHE=()
+file_sha256() {
+    local key
+    key="$1|$(stat -Lc '%s|%Y|%i' "$1")"
+    if [ -z "${SHA256_CACHE[$key]:-}" ]; then
+        SHA256_CACHE[$key]=$(sha256sum < "$1" | cut -d' ' -f1)
+    fi
+    FILE_SHA256="${SHA256_CACHE[$key]}"
+}
+
+# partial_path <output_path>
+# Where pyscenic writes while it runs. The file only gets its final name once
+# the run succeeded, so a file at output_path is always a complete one.
+partial_path() {
+    echo "$(dirname "$1")/.partial_$(basename "$1")"
+}
+
+# lock_run <lock_file> / unlock_run
+# Keeps two processes from working on the same run. The system releases the
+# lock by itself if the process dies.
+lock_run() {
+    exec {LOCK_FD}> "$1"
+    if ! flock -n "$LOCK_FD"; then
+        exec {LOCK_FD}>&-
+        return 1
+    fi
+}
+unlock_run() {
+    exec {LOCK_FD}>&-
+}
+
 # check_existing_output <run_id> <json_path> <output_path> [<key> <value> ...]
-# Decides what to do with an output that already exists, by comparing the
-# parameters that affect the result with the ones recorded in its metadata
-# (num_workers and mode are left out: they only affect speed).
-# Exit code: 0 = same parameters, skip it; 1 = produced with other
-# parameters, don't touch it; 2 = left by a failed/interrupted run, redo it.
+# Decides what to do with an output that already exists, by comparing what
+# affects the result (parameters, and checksums of the input files) with what
+# is recorded in its metadata.
+# Exit code: 0 = same parameters and data, skip it; 1 = produced with other
+# ones, don't touch it; 2 = left by a failed/interrupted run, redo it.
 check_existing_output() {
     local run_id="$1" json_path="$2" output_path="$3"; shift 3
     local meta="" old changed=0
@@ -220,14 +260,18 @@ check_existing_output() {
         log_warn "[$run_id] the previous run failed or was interrupted, redoing it: $output_path"
         return 2
     fi
-    if ! metadata_has "$meta" output_path "$output_path"; then
-        log_warn "[$run_id] output already exists, skipping, but there's no record of the parameters that produced it (use --force to reprocess): $output_path"
+    if ! metadata_has "$meta" output_path "$output_path" || [[ "$meta" != *'_sha256":'* ]]; then
+        log_warn "[$run_id] output already exists, skipping, but there's no record of the parameters and data that produced it (use --force to reprocess): $output_path"
         return 0
     fi
     while [ "$#" -ge 2 ]; do
         if ! metadata_has "$meta" "$1" "$2"; then
-            old=$(sed -nE "s/.*[{,]\"$1\":\"?([^\",}]*).*/\1/p" <<< "$meta")
-            log_error "[$run_id] existing output was produced with $1='$old', but the config asks for '$2'"
+            old=$(metadata_get "$meta" "$1")
+            if [[ "$1" == *_sha256 ]]; then
+                log_error "[$run_id] the content of the ${1%_sha256} file changed since the existing output was produced"
+            else
+                log_error "[$run_id] existing output was produced with $1='$old', but the config asks for '$2'"
+            fi
             changed=1
         fi
         shift 2

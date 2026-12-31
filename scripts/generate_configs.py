@@ -22,8 +22,9 @@ What it looks for inside the data folder (recursively):
   - .tbl files matching --tbl-regex         -> one per TF, for ctx
 
 A TF is included in ctx_runs.local.csv only if BOTH its .feather and its
-.tbl file were found; TFs with only one of the two are skipped with a
-warning (nothing silently wrong is written).
+.tbl file were found. If a TF has only one of the two, or a per-TF file has
+an unexpected name, nothing is written: otherwise, an incomplete copy of the
+data would silently run fewer TFs. Pass --skip-incomplete to go on anyway.
 
 If exactly one extra .feather/.tbl pair is found that does NOT match a TF
 (a plain, genome-wide cisTarget database, not tied to any single TF), it's
@@ -71,9 +72,14 @@ from pathlib import Path
 
 DEFAULT_FEATHER_REGEX = r"motifs_plus_([A-Za-z0-9-]+)\.genes_vs_motifs\.rankings\.feather$"
 DEFAULT_TBL_REGEX = r"(?:motifs_plus|pptf)_([A-Za-z0-9-]+)\.tbl$"
+# Marks a file as meant for one TF, even if the regexes above don't match it.
+PER_TF_PREFIX_REGEX = r"(?:motifs_plus|pptf)_"
 DEFAULT_TFS_GLOB = "*tfs*.txt"
 # Readable, still-sortable timestamp for filenames, e.g. 2026-09-08_21-02-00.
 TIMESTAMP_FORMAT = "%Y-%m-%d_%H-%M-%S"
+# What pyscenic 0.12.1 accepts.
+GRN_METHODS = ("grnboost2", "genie3")
+CTX_MODES = ("custom_multiprocessing", "dask_multiprocessing", "dask_cluster")
 
 
 def slugify(value: str) -> str:
@@ -127,6 +133,17 @@ def ask(question: str, default: str | None = None, validate=None) -> str:
         return answer
 
 
+def check_nes(value: str) -> str | None:
+    """Returns an error, or None if ok."""
+    if re.fullmatch(r"\d+(\.\d+)?", value):
+        return None
+    return "The NES threshold must be a number, with a dot for decimals (e.g. 2.5)."
+
+
+def check_choice(options: tuple[str, ...]):
+    return lambda v: None if v in options else f"Must be one of: {', '.join(options)}."
+
+
 def run_interactive() -> argparse.Namespace:
     print("=== scenic-pipeline-toolkit: interactive config setup ===")
     print("Press Enter to accept the default shown in [brackets].\n")
@@ -153,9 +170,9 @@ def run_interactive() -> argparse.Namespace:
         default="4",
         validate=lambda v: None if v.isdigit() and int(v) > 0 else "Must be a positive integer.",
     )
-    nes_threshold = ask("NES threshold (used by ctx)", default="2.5")
-    mode = ask("Dask mode (used by ctx)", default="dask_multiprocessing")
-    method = ask("GRN method (used by grn)", default="grnboost2")
+    nes_threshold = ask("NES threshold (used by ctx)", default="2.5", validate=check_nes)
+    mode = ask("Dask mode (used by ctx)", default="dask_multiprocessing", validate=check_choice(CTX_MODES))
+    method = ask("GRN method (used by grn)", default="grnboost2", validate=check_choice(GRN_METHODS))
     outs_dir = ask("Output folder", default=str(artifact_dir_for(project, cell_line) / "outs"))
 
     return argparse.Namespace(
@@ -176,6 +193,7 @@ def run_interactive() -> argparse.Namespace:
         baseline_feather=None,
         baseline_tbl=None,
         no_baseline=False,
+        skip_incomplete=False,
         feather_regex=DEFAULT_FEATHER_REGEX,
         tbl_regex=DEFAULT_TBL_REGEX,
         grn_csv=None,
@@ -229,11 +247,11 @@ def find_tf_files(data_dir: Path, extension: str, regex: str) -> dict[str, Path]
     return found
 
 
-def find_baseline(data_dir: Path, extension: str, matched: set[Path], kind: str, override: str | None) -> Path | None:
+def find_baseline(data_dir: Path, extension: str, matched: set[Path], kind: str, override: str | None, problems: list[str]) -> Path | None:
     """Finds the plain, genome-wide feather/tbl (the one that ISN'T one of
-    the per-TF files already matched by find_tf_files). Returns None if
-    there isn't exactly one such file and no override was given — a
-    baseline row is optional, so this never exits the program."""
+    the per-TF files in `matched`). Returns None if there isn't one, since
+    the baseline row is optional; if there are several, also adds that to
+    `problems`."""
     if override:
         path = Path(override)
         if not path.is_file():
@@ -241,16 +259,13 @@ def find_baseline(data_dir: Path, extension: str, matched: set[Path], kind: str,
         return path
 
     candidates = [p for p in sorted(data_dir.rglob(f"*.{extension}")) if p not in matched]
-    if len(candidates) == 1:
-        return candidates[0]
     if len(candidates) > 1:
-        print(
-            f"WARNING: found {len(candidates)} .{extension} file(s) that aren't tied to any TF, "
-            f"expected at most one for the 'motifs_only' baseline — skipping it. "
-            f"Pass --{kind} to pick one explicitly:\n  " + "\n  ".join(str(c) for c in candidates),
-            file=sys.stderr,
+        problems.append(
+            f"found {len(candidates)} .{extension} files that aren't tied to any TF, expected at most one for the "
+            f"'motifs_only' baseline (pick one with --{kind}, or pass --no-baseline):\n    "
+            + "\n    ".join(str(c) for c in candidates)
         )
-    return None
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def parse_args() -> argparse.Namespace:
@@ -288,8 +303,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--num-workers", type=int, default=4, help="--num_workers for both grn and ctx (default: 4)")
     parser.add_argument("--nes-threshold", default="2.5", help="--nes_threshold for ctx (default: 2.5)")
-    parser.add_argument("--mode", default="dask_multiprocessing", help="--mode for ctx (default: dask_multiprocessing)")
-    parser.add_argument("--method", default="grnboost2", help="--method for grn (default: grnboost2)")
+    parser.add_argument("--mode", choices=CTX_MODES, default="dask_multiprocessing", help="--mode for ctx (default: dask_multiprocessing)")
+    parser.add_argument("--method", choices=GRN_METHODS, default="grnboost2", help="--method for grn (default: grnboost2)")
     parser.add_argument(
         "--outs-dir",
         help="base output folder for pyscenic's own outputs, adj/ and regs/ "
@@ -304,6 +319,11 @@ def parse_args() -> argparse.Namespace:
         "--no-baseline",
         action="store_true",
         help="don't add a 'motifs_only' baseline row, even if a genome-wide feather+tbl pair is found",
+    )
+    parser.add_argument(
+        "--skip-incomplete",
+        action="store_true",
+        help="go on with a warning, instead of stopping, if some TFs or the baseline are missing a file or have unexpected names",
     )
     parser.add_argument(
         "--feather-regex",
@@ -339,6 +359,11 @@ def parse_args() -> argparse.Namespace:
         parser.error("--replicates must be a positive integer.")
     if args.replicate_start < 1:
         parser.error("--replicate-start must be a positive integer.")
+    if args.num_workers < 1:
+        parser.error("--num-workers must be a positive integer.")
+    nes_error = check_nes(args.nes_threshold)
+    if nes_error:
+        parser.error(f"--nes-threshold: {nes_error}")
 
     return args
 
@@ -371,24 +396,50 @@ def main():
     feather_only = sorted(set(feather_by_tf) - set(tbl_by_tf))
     tbl_only = sorted(set(tbl_by_tf) - set(feather_by_tf))
 
+    # Anything found here would leave some runs out. Stopping (instead of only
+    # warning) keeps an incomplete copy of the data on one machine from
+    # producing fewer TFs than the others.
+    problems: list[str] = []
     if feather_only:
-        print(f"WARNING: {len(feather_only)} TF(s) have a .feather but no matching .tbl, skipping: {', '.join(feather_only)}", file=sys.stderr)
+        problems.append(f"{len(feather_only)} TF(s) have a .feather but no matching .tbl: {', '.join(feather_only)}")
     if tbl_only:
-        print(f"WARNING: {len(tbl_only)} TF(s) have a .tbl but no matching .feather, skipping: {', '.join(tbl_only)}", file=sys.stderr)
-    if not tfs_with_both:
-        sys.exit("ERROR: no TF has both a .feather and a .tbl file — nothing to write to ctx_runs.local.csv.")
+        problems.append(f"{len(tbl_only)} TF(s) have a .tbl but no matching .feather: {', '.join(tbl_only)}")
+
+    baselines = {Path(p) for p in (args.baseline_feather, args.baseline_tbl) if p}
+    matched = set(feather_by_tf.values()) | set(tbl_by_tf.values())
+    misnamed = [
+        p
+        for ext in ("feather", "tbl")
+        for p in sorted(data_dir.rglob(f"*.{ext}"))
+        if p not in matched | baselines and re.search(PER_TF_PREFIX_REGEX, p.name)
+    ]
+    if misnamed:
+        problems.append(
+            "these look like per-TF files, but their names don't follow the expected pattern "
+            "(rename them, or see --feather-regex/--tbl-regex):\n    " + "\n    ".join(str(p) for p in misnamed)
+        )
+    matched |= set(misnamed)
 
     baseline_feather = None
     baseline_tbl = None
     if not args.no_baseline:
-        baseline_feather = find_baseline(data_dir, "feather", set(feather_by_tf.values()), "baseline-feather", args.baseline_feather)
-        baseline_tbl = find_baseline(data_dir, "tbl", set(tbl_by_tf.values()), "baseline-tbl", args.baseline_tbl)
-        if baseline_feather and not baseline_tbl:
-            print(f"WARNING: found a baseline .feather ({baseline_feather}) but no baseline .tbl — skipping the 'motifs_only' row.", file=sys.stderr)
-            baseline_feather = None
-        elif baseline_tbl and not baseline_feather:
-            print(f"WARNING: found a baseline .tbl ({baseline_tbl}) but no baseline .feather — skipping the 'motifs_only' row.", file=sys.stderr)
-            baseline_tbl = None
+        baseline_feather = find_baseline(data_dir, "feather", matched, "baseline-feather", args.baseline_feather, problems)
+        baseline_tbl = find_baseline(data_dir, "tbl", matched, "baseline-tbl", args.baseline_tbl, problems)
+        if bool(baseline_feather) != bool(baseline_tbl):
+            problems.append(
+                f"the 'motifs_only' baseline needs one .feather and one .tbl, but only this one can be used "
+                f"(add the other, or pass --no-baseline): {baseline_feather or baseline_tbl}"
+            )
+            baseline_feather = baseline_tbl = None
+
+    if problems:
+        print(f"{'WARNING' if args.skip_incomplete else 'ERROR'}: the data folder has files that can't be used:", file=sys.stderr)
+        for problem in problems:
+            print(f"  - {problem}", file=sys.stderr)
+        if not args.skip_incomplete:
+            sys.exit("Nothing was written. Fix the files, or pass --skip-incomplete to go on without them.")
+    if not tfs_with_both:
+        sys.exit("ERROR: no TF has both a .feather and a .tbl file — nothing to write to ctx_runs.local.csv.")
 
     # The run scripts split rows on every comma (plain bash, no CSV quoting).
     used_paths = [loom_path, tfs_path, args.outs_dir, baseline_feather, baseline_tbl]

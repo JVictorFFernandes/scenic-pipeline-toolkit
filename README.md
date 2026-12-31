@@ -148,13 +148,18 @@ python scripts/generate_configs.py ... --replicates 15 --replicate-start 16   # 
 Without `--replicate-start`, both machines would produce the same seeds, and
 therefore the same networks.
 
+If a TF is missing its `.feather` or `.tbl`, or a per-TF file has an unexpected
+name, the generator stops without writing anything, so an incomplete copy of
+the data doesn't silently run fewer TFs. Pass `--skip-incomplete` to go on
+without them.
+
 Other flags (`--nes-threshold`, `--mode`, `--outs-dir`, `--loom`/`--tfs`,
 `--baseline-feather`/`--baseline-tbl`, ...) — see `--help`.
 
 ## 3. Running `pyscenic grn`
 
 ```bash
-bash scripts/run_pyscenic_grn.sh [config.csv]
+bash scripts/run_pyscenic_grn.sh <config.csv>
 ```
 
 Streams `pyscenic`'s output live (also saved in full to a `.log` file
@@ -165,7 +170,7 @@ parameters used.
 ## 4. Running `pyscenic ctx`
 
 ```bash
-bash scripts/run_pyscenic_ctx.sh [config.csv]
+bash scripts/run_pyscenic_ctx.sh <config.csv>
 ```
 
 Same behavior as `grn`. With `--mode dask_multiprocessing` (the generator's
@@ -188,7 +193,7 @@ artifacts/<project>/[<cell-line>/]logs/<grn|ctx>_<run_id>.meta.json
 
 The summary CSV has one row per run (`elapsed_seconds`, `output_size_bytes`,
 the parameters used, `started_at`/`finished_at`); the `.meta.json` sidecar
-has the same information plus the exact command, hostname, and
+has the same information plus the exact command, hostname, input checksums, and
 edge count (`grn`) or motif and regulon counts (`ctx`) — handy for aggregating stats across many replicates
 without re-parsing logs:
 
@@ -217,9 +222,14 @@ Both scripts accept:
 | `--quiet`    | Disable live streaming; write only to the log file (nohup/cron).     |
 
 By default, a row is **skipped** if `output_path` already exists and was
-produced with the same parameters. If they changed (e.g. another NES
-threshold under the same `--run-id`), it's marked `FAIL_PARAMS` and the
-existing file is kept. Outputs left by a failed or interrupted run are redone.
+produced with the same parameters and input files (compared by content, with
+SHA-256). If something changed (e.g. another NES threshold under the same
+`--run-id`, or an updated `.loom`), it's marked `FAIL_PARAMS` and the existing
+file is kept.
+
+An output only gets its final name when the run succeeds; until then it's a
+hidden `.partial_*` file in the same folder. So `ctx` never picks up a network
+that `grn` didn't finish, and an interrupted run is simply redone.
 
 ## 6. What to do when a run fails
 
@@ -228,14 +238,25 @@ existing file is kept. Outputs left by a failed or interrupted run are redone.
 | `OK`          | Ran and the output passed validation.                                |
 | `SKIPPED`     | Output already existed, wasn't redone.                                |
 | `FAIL_INPUT`  | An input file in the CSV doesn't exist or is empty.                  |
-| `FAIL_PARAMS` | The existing output came from other parameters, or from an older `adj`. Use another `--run-id`, or `--force` to replace it. |
-| `FAIL_RUN`    | `pyscenic` exited with an error — see the log next to the config.    |
+| `FAIL_PARAMS` | The existing output came from other parameters or from input files with other content. Use another `--run-id`, or `--force` to replace it. |
+| `FAIL_BUSY`   | Another process is already working on this run.                      |
+| `FAIL_RUN`    | `pyscenic` exited with an error, or skipped part of the work (usually lack of memory: try fewer workers) — see the log next to the config. |
 | `EMPTY`       | `ctx` ran fine, but no motif passed the NES threshold. Not a failure. |
 | `FAIL_OUTPUT` | It ran, but the output is invalid (or, for `grn`, has no edges).     |
 
 For any `FAIL_*`, check `<grn|ctx>_<run_id>.log` in the `logs/` folder next
 to the config CSV you ran (see [Telemetry](#telemetry)) for the full
 `pyscenic` stdout/stderr.
+
+Some problems don't fail a run, but show up as a `[WARN]`, since they can be
+legitimate. Check them before trusting the result:
+
+- **Modules skipped** (`n_skipped_modules` in the `ctx` summary): 20% or more of
+  a module's genes aren't in the `.feather`.
+- **TF without a regulon**: it isn't in the `grn` network, or the output has
+  nothing for it (which can also mean the `.tbl` is another TF's).
+- **Less than half of the TF list in the network**: the list and the `.loom` may
+  use different gene names.
 
 Before the first row, both scripts check that `pyscenic` itself starts, and
 stop right away (exit code 2) if it doesn't. If the error mentions

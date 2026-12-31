@@ -50,6 +50,19 @@ LIBSTDCXX_HOOK="libstdcxx_preload.sh"
 
 log() { echo -e "\n=== $* ==="; }
 
+# require_complete_env <prefix>
+# An installation interrupted while conda was creating the environment leaves
+# a folder that exists but doesn't work. Stop instead of building on top of it.
+require_complete_env() {
+    if ! "$1/bin/python" -c "import pip, setuptools, wheel" >/dev/null 2>&1; then
+        echo
+        echo "ERROR: $1 exists but is incomplete, probably because a previous"
+        echo "installation was interrupted. Remove it, then run this script again:"
+        echo "    rm -rf \"$1\""
+        exit 1
+    fi
+}
+
 # ---------------------------------------------------------------------------
 # 1) System dependencies (apt)
 # ---------------------------------------------------------------------------
@@ -82,11 +95,18 @@ elif command -v conda >/dev/null 2>&1; then
     echo "conda is already installed, skipping Miniforge installation (will install mamba into it)."
 else
     if [ -d "$MINIFORGE_DIR" ]; then
+        if ! "$MINIFORGE_DIR/bin/conda" --version >/dev/null 2>&1; then
+            echo "ERROR: $MINIFORGE_DIR exists but conda doesn't work in it, probably because a"
+            echo "previous installation was interrupted. If you don't keep anything of your own"
+            echo "there, remove it and run this script again:"
+            echo "    rm -rf \"$MINIFORGE_DIR\""
+            exit 1
+        fi
         echo "Directory $MINIFORGE_DIR already exists, skipping download."
     else
         echo "Downloading and installing Miniforge to $MINIFORGE_DIR ..."
         TMP_INSTALLER=$(mktemp /tmp/miniforge_XXXX.sh)
-        curl -L -o "$TMP_INSTALLER" \
+        curl -fL -o "$TMP_INSTALLER" \
             "https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh"
         bash "$TMP_INSTALLER" -b -p "$MINIFORGE_DIR"
         rm -f "$TMP_INSTALLER"
@@ -128,6 +148,7 @@ ENV_PYCISTARGET_PREFIX="$CONDA_BASE/envs/$ENV_PYCISTARGET"
 # ---------------------------------------------------------------------------
 log "3/6 Conda environment '$ENV_PYSCENIC' (Python $PYTHON_VERSION_PYSCENIC)"
 if [ -d "$ENV_PYSCENIC_PREFIX" ]; then
+    require_complete_env "$ENV_PYSCENIC_PREFIX"
     echo "Environment '$ENV_PYSCENIC' already exists at $ENV_PYSCENIC_PREFIX, skipping creation."
 else
     mamba create -p "$ENV_PYSCENIC_PREFIX" -y -c conda-forge "python=$PYTHON_VERSION_PYSCENIC" pip "$SETUPTOOLS_SPEC" wheel libstdcxx-ng
@@ -189,6 +210,7 @@ conda deactivate
 # ---------------------------------------------------------------------------
 log "5/6 Conda environment '$ENV_PYCISTARGET' (Python $PYTHON_VERSION_PYCISTARGET)"
 if [ -d "$ENV_PYCISTARGET_PREFIX" ]; then
+    require_complete_env "$ENV_PYCISTARGET_PREFIX"
     echo "Environment '$ENV_PYCISTARGET' already exists at $ENV_PYCISTARGET_PREFIX, skipping creation."
 else
     mamba create -p "$ENV_PYCISTARGET_PREFIX" -y -c conda-forge "python=$PYTHON_VERSION_PYCISTARGET" pip "$SETUPTOOLS_SPEC" wheel

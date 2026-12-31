@@ -31,7 +31,8 @@ bash scripts/install/install_pyscenic_pycistarget.sh
 
 This takes a few minutes the first time (installs Conda/Mamba if missing,
 then two separate environments). It's safe to run again if it's
-interrupted — it picks up where it left off.
+interrupted: it picks up where it left off, or tells you which folder to
+remove first if one was left half-installed.
 
 Confirm it worked:
 
@@ -126,7 +127,29 @@ script this — see the [README](README.md#2-configuring-a-run).
 If it complains it can't find your loom/TF list/feather/tbl files, double
 check step 3 — the filenames need to follow the patterns described there.
 
+If it says a TF is missing a file, or that a file has an unexpected name, fix
+that before moving on: it stops on purpose, so you don't run fewer TFs than
+you meant to.
+
 ## 5. Run `grn`
+
+**Running for hours or days?** Closing the terminal (or losing the SSH
+connection) stops the run. Use `tmux`, which keeps it going in the background:
+
+```bash
+sudo apt install tmux     # only once
+tmux new -s scenic        # opens a session named "scenic"
+conda activate scenic     # inside it, then run the commands below as usual
+```
+
+- **Leave it running:** press `Ctrl+B`, let go, then press `D`. You can now
+  close the terminal.
+- **Come back to it:** `tmux attach -t scenic`.
+- **Scroll up:** `Ctrl+B`, then `[` (press `q` to go back).
+
+The computer itself still has to stay on, so turn off automatic sleep. If it
+does stop, run the same command again: finished runs are skipped, and only the
+one that was interrupted starts over.
 
 Step 4 printed the exact commands to run, under "Next steps" — copy the
 first one, it looks like:
