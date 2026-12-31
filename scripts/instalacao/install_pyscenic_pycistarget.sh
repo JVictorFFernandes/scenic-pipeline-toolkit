@@ -24,31 +24,45 @@ ENV_PYCISTARGET="pycistarget"
 PYTHON_VERSION_PYSCENIC="3.10"
 PYTHON_VERSION_PYCISTARGET="3.11"
 MINIFORGE_DIR="$HOME/miniforge3"
-PYSCENIC_VERSION="0.12.1"
 PYCISTARGET_REF="v1.1"  # tag do GitHub (não está no PyPI, veja a instalação abaixo)
 # setuptools>=82 removeu o módulo pkg_resources, que o ctxcore e o
 # pycistarget (pacotes mais antigos) ainda importam diretamente. Fixamos a
 # versão abaixo de 82.
 SETUPTOOLS_SPEC="setuptools<82"
+# Versões exatas de tudo no ambiente '$ENV_PYSCENIC', para que os resultados
+# sejam comparáveis entre máquinas. Por que algumas são mantidas antigas:
+#
 # pyscenic 0.12.1 usa np.object/np.bool/np.int diretamente em seu código-fonte
 # — aliases que o NumPy removeu na versão 1.24 (dez/2022). Sem fixar uma
 # versão mais antiga, o pip instala o numpy mais recente disponível e o
 # pyscenic quebra. numba==0.56.4 é a versão compatível com numpy 1.18-1.23
 # (matriz oficial de suporte do numba), e llvmlite==0.39.1 é a que combina
 # com esse numba.
-NUMPY_SPEC="numpy==1.23.5"
-NUMBA_SPEC="numba==0.56.4"
-LLVMLITE_SPEC="llvmlite==0.39.1"
+#
 # arboreto 0.1.6 (usado pelo "pyscenic grn") chama dask.dataframe.from_delayed
 # com uma lista VAZIA por padrão (include_meta=False) — isso sempre foi
 # tolerado pelo dask "clássico", mas a partir da versão 2024.03.0 o novo
 # backend dask-expr passou a lançar um erro nesse caso ("Must supply at
 # least one delayed object"). Fixamos o dask/distributed em uma versão
 # anterior a essa mudança.
-DASK_SPEC="dask[dataframe]==2023.5.0"
-DISTRIBUTED_SPEC="distributed==2023.5.0"
+REQUIREMENTS_PYSCENIC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/requirements-scenic.txt"
+
+LIBSTDCXX_HOOK="libstdcxx_preload.sh"
 
 log() { echo -e "\n=== $* ==="; }
+
+# require_complete_env <prefixo>
+# Uma instalação interrompida enquanto o conda criava o ambiente deixa uma
+# pasta que existe, mas não funciona. Parar em vez de continuar por cima dela.
+require_complete_env() {
+    if ! "$1/bin/python" -c "import pip, setuptools, wheel" >/dev/null 2>&1; then
+        echo
+        echo "ERRO: $1 existe, mas está incompleto, provavelmente porque uma"
+        echo "instalação anterior foi interrompida. Remova-o e execute este script novamente:"
+        echo "    rm -rf \"$1\""
+        exit 1
+    fi
+}
 
 # ---------------------------------------------------------------------------
 # 1) Dependências do sistema (apt)
@@ -82,11 +96,18 @@ elif command -v conda >/dev/null 2>&1; then
     echo "o conda já está instalado, pulando a instalação do Miniforge (o mamba será instalado nele)."
 else
     if [ -d "$MINIFORGE_DIR" ]; then
+        if ! "$MINIFORGE_DIR/bin/conda" --version >/dev/null 2>&1; then
+            echo "ERRO: $MINIFORGE_DIR existe, mas o conda não funciona nele, provavelmente porque"
+            echo "uma instalação anterior foi interrompida. Se você não guarda nada seu ali,"
+            echo "remova-o e execute este script novamente:"
+            echo "    rm -rf \"$MINIFORGE_DIR\""
+            exit 1
+        fi
         echo "O diretório $MINIFORGE_DIR já existe, pulando o download."
     else
         echo "Baixando e instalando o Miniforge em $MINIFORGE_DIR ..."
         TMP_INSTALLER=$(mktemp /tmp/miniforge_XXXX.sh)
-        curl -L -o "$TMP_INSTALLER" \
+        curl -fL -o "$TMP_INSTALLER" \
             "https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh"
         bash "$TMP_INSTALLER" -b -p "$MINIFORGE_DIR"
         rm -f "$TMP_INSTALLER"
@@ -129,10 +150,33 @@ ENV_PYCISTARGET_PREFIX="$CONDA_BASE/envs/$ENV_PYCISTARGET"
 # ---------------------------------------------------------------------------
 log "3/6 Ambiente conda '$ENV_PYSCENIC' (Python $PYTHON_VERSION_PYSCENIC)"
 if [ -d "$ENV_PYSCENIC_PREFIX" ]; then
+    require_complete_env "$ENV_PYSCENIC_PREFIX"
     echo "O ambiente '$ENV_PYSCENIC' já existe em $ENV_PYSCENIC_PREFIX, pulando a criação."
 else
-    mamba create -p "$ENV_PYSCENIC_PREFIX" -y -c conda-forge "python=$PYTHON_VERSION_PYSCENIC" pip "$SETUPTOOLS_SPEC" wheel
+    mamba create -p "$ENV_PYSCENIC_PREFIX" -y -c conda-forge "python=$PYTHON_VERSION_PYSCENIC" pip "$SETUPTOOLS_SPEC" wheel libstdcxx-ng
 fi
+
+# o numba/llvmlite do pip carregam primeiro a libstdc++ do SISTEMA; onde ela é
+# mais antiga que a do ambiente, o ICU (via sqlite3/loompy) não carrega e
+# falha com "CXXABI_1.3.15 not found". Pré-carrega a cópia do próprio ambiente
+# sempre que ele é ativado. Os scripts run_pyscenic_*.sh também fazem isso
+# sozinhos; o hook cobre o uso manual do pyscenic/python.
+if [ ! -e "$ENV_PYSCENIC_PREFIX/lib/libstdc++.so.6" ]; then
+    mamba install -p "$ENV_PYSCENIC_PREFIX" -y -c conda-forge libstdcxx-ng
+fi
+mkdir -p "$ENV_PYSCENIC_PREFIX/etc/conda/activate.d" "$ENV_PYSCENIC_PREFIX/etc/conda/deactivate.d"
+cat > "$ENV_PYSCENIC_PREFIX/etc/conda/activate.d/$LIBSTDCXX_HOOK" <<'EOF'
+export SCENIC_OLD_LD_PRELOAD="${LD_PRELOAD:-}"
+export LD_PRELOAD="$CONDA_PREFIX/lib/libstdc++.so.6${LD_PRELOAD:+:$LD_PRELOAD}"
+EOF
+cat > "$ENV_PYSCENIC_PREFIX/etc/conda/deactivate.d/$LIBSTDCXX_HOOK" <<'EOF'
+if [ -n "${SCENIC_OLD_LD_PRELOAD:-}" ]; then
+    export LD_PRELOAD="$SCENIC_OLD_LD_PRELOAD"
+else
+    unset LD_PRELOAD
+fi
+unset SCENIC_OLD_LD_PRELOAD
+EOF
 
 conda activate "$ENV_PYSCENIC_PREFIX"
 
@@ -152,37 +196,15 @@ fi
 log "4/6 pyscenic (pip, ambiente '$ENV_PYSCENIC')"
 python -m pip install --upgrade pip "$SETUPTOOLS_SPEC" wheel
 
-# Verifica se tudo já está na versão correta (idempotência de verdade, não
-# apenas "importa sem erro" — um numpy muito novo IMPORTA normalmente, só
-# quebra quando de fato é usado).
-NEEDS_INSTALL=0
-if ! python -c "import pyscenic" >/dev/null 2>&1; then
-    NEEDS_INSTALL=1
-fi
-if ! python -c "import numpy; assert numpy.__version__ == '1.23.5'" >/dev/null 2>&1; then
-    NEEDS_INSTALL=1
-fi
-if ! python -c "import dask; assert dask.__version__ == '2023.5.0'" >/dev/null 2>&1; then
-    NEEDS_INSTALL=1
-fi
-
-if [ "$NEEDS_INSTALL" -eq 0 ]; then
-    echo "pyscenic + numpy/numba/llvmlite/dask já estão nas versões corretas em '$ENV_PYSCENIC', pulando."
-else
-    # Instalados juntos em uma única chamada para que o resolvedor de
-    # dependências do pip acerte as versões compatíveis de uma vez, em vez
-    # de instalar e depois corrigir.
-    pip install "$NUMPY_SPEC" "$NUMBA_SPEC" "$LLVMLITE_SPEC" "$DASK_SPEC" "$DISTRIBUTED_SPEC" "pyscenic==${PYSCENIC_VERSION}"
-fi
+# o pip pula o que já está na versão certa e ajusta todo o resto (ex.: um
+# ambiente criado antes deste arquivo existir).
+pip install -r "$REQUIREMENTS_PYSCENIC"
 # o dask-expr (o pacote do novo backend) pode ter ficado órfão de uma
 # tentativa anterior com um dask mais novo — o dask 2023.5.0 não o usa nem
 # precisa dele.
 if python -c "import dask_expr" >/dev/null 2>&1; then
     pip uninstall -y dask-expr
 fi
-# Reforça as fixações de versão após a instalação, caso alguma dependência
-# tenha trazido versões mais novas sem querer.
-pip install --upgrade "$SETUPTOOLS_SPEC" "$NUMPY_SPEC" "$NUMBA_SPEC" "$LLVMLITE_SPEC" "$DASK_SPEC" "$DISTRIBUTED_SPEC"
 
 conda deactivate
 
@@ -191,6 +213,7 @@ conda deactivate
 # ---------------------------------------------------------------------------
 log "5/6 Ambiente conda '$ENV_PYCISTARGET' (Python $PYTHON_VERSION_PYCISTARGET)"
 if [ -d "$ENV_PYCISTARGET_PREFIX" ]; then
+    require_complete_env "$ENV_PYCISTARGET_PREFIX"
     echo "O ambiente '$ENV_PYCISTARGET' já existe em $ENV_PYCISTARGET_PREFIX, pulando a criação."
 else
     mamba create -p "$ENV_PYCISTARGET_PREFIX" -y -c conda-forge "python=$PYTHON_VERSION_PYCISTARGET" pip "$SETUPTOOLS_SPEC" wheel

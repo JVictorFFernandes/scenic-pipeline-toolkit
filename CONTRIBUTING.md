@@ -8,7 +8,7 @@ Este repositório utiliza o fluxo padrão de branches + Pull Request. A branch `
 
    ```bash
    git switch main && git pull
-   git switch -c <tipo>/<descricao-curta>   # ex.: feat/replicate-averaging
+   git switch -c <tipo>/<descricao-curta>   # ex.: feat/media-das-replicas
    ```
 
    Prefixos comuns: `feat/`, `fix/`, `refactor/`, `docs/`, `chore/`.
@@ -21,6 +21,7 @@ Este repositório utiliza o fluxo padrão de branches + Pull Request. A branch `
    shellcheck scripts/**/*.sh          # ou a extensão de shellcheck do seu editor
    ruff check .
    bash -n scripts/**/*.sh referencias/*.sh   # verificação básica apenas de sintaxe
+   bash scripts/testes/test_pipeline.sh       # testes rápidos, não precisa do conda
    ```
 
 4. Envie as alterações e abra um PR contra a `main`:
@@ -34,7 +35,7 @@ Este repositório utiliza o fluxo padrão de branches + Pull Request. A branch `
 
 5. Um PR precisa de:
    - **1 aprovação** (de um Code Owner, caso sua alteração afete uma área listada em `.github/CODEOWNERS`).
-   - **CI aprovada** (shellcheck, ruff e verificação de sintaxe bash).
+   - **CI aprovada** (shellcheck, ruff, verificação de sintaxe bash e os testes).
    - **Todas as discussões de revisão resolvidas.**
 
 6. O método de mesclagem é **Squash and merge** — o histórico de commits da sua branch não precisa ser impecável, mas certifique-se de escrever uma mensagem de commit final clara (ou ajustar a mensagem sugerida no squash), pois é ela que ficará registrada na `main`.

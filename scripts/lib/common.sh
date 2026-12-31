@@ -33,13 +33,16 @@ require_file() {
     return 0
 }
 
-# validate_csv_output <caminho> <col1> [col2 ...]
+# validate_csv_output <caminho> <linhas_cabecalho> <col1> [col2 ...]
 # Verifica se o arquivo de saída existe, não está vazio e contém as colunas
 # esperadas no cabeçalho (correspondência por substring, ordem não é exigida).
+# linhas_cabecalho é 1 para o grn e 3 para o ctx (cabeçalho MultiIndex do pandas).
 # Retorna o número de linhas de dados (excluindo o cabeçalho) por meio da
-# variável global VALIDATE_NROWS.
+# variável global VALIDATE_NROWS. Código de saída: 0 = tem dados, 1 = arquivo
+# inválido, 2 = cabeçalho válido, mas sem linhas de dados (quem chama decide
+# se isso é um erro).
 validate_csv_output() {
-    local path="$1"; shift
+    local path="$1" header_lines="$2"; shift 2
     local expected_cols=("$@")
 
     if [ ! -f "$path" ]; then
@@ -51,10 +54,8 @@ validate_csv_output() {
         return 1
     fi
 
-    # o pyscenic ctx grava um cabeçalho de múltiplas linhas (MultiIndex do
-    # pandas), então buscamos nas primeiras linhas em vez de apenas na primeira.
     local header
-    header=$(head -n 3 "$path")
+    header=$(head -n "$header_lines" "$path")
     local col
     for col in "${expected_cols[@]}"; do
         if [[ "$header" != *"$col"* ]]; then
@@ -63,10 +64,10 @@ validate_csv_output() {
         fi
     done
 
-    VALIDATE_NROWS=$(( $(wc -l < "$path") - 1 ))
+    VALIDATE_NROWS=$(( $(wc -l < "$path") - header_lines ))
     if [ "$VALIDATE_NROWS" -le 0 ]; then
-        log_error "a saída não tem linhas de dados: $path"
-        return 1
+        VALIDATE_NROWS=0
+        return 2
     fi
     return 0
 }
@@ -84,7 +85,9 @@ NOISY_LIVE_PATTERN='pkg_resources is deprecated|from pkg_resources import|Note o
 # também transmite ao vivo para o terminal (filtrando NOISY_LIVE_PATTERN
 # apenas do que é exibido ao vivo, não do arquivo de log), e retorna o
 # código de saída do comando (deliberadamente sem usar 'set -e' aqui — quem
-# chama decide o que fazer em caso de falha).
+# chama decide o que fazer em caso de falha). O comando recebe um stdin
+# vazio: os scripts leem o CSV pelo stdin, então um comando que o lesse
+# consumiria as próximas linhas.
 #
 # Transmitir ao vivo importa aqui: com --mode dask_multiprocessing, o
 # "pyscenic ctx" já imprime uma barra de progresso percentual real
@@ -104,16 +107,55 @@ run_and_log() {
     RUN_STARTED_AT=$(date -Iseconds)
     start_ts=$(date +%s)
     if [ "${QUIET:-0}" -eq 1 ]; then
-        "$@" > "$logfile" 2>&1
+        "$@" > "$logfile" 2>&1 < /dev/null
         local rc=$?
     else
-        "$@" 2>&1 | tee "$logfile" | grep -Ev "$NOISY_LIVE_PATTERN"
+        "$@" 2>&1 < /dev/null | tee "$logfile" | grep -Ev "$NOISY_LIVE_PATTERN"
         local rc=${PIPESTATUS[0]}
     fi
     end_ts=$(date +%s)
     RUN_FINISHED_AT=$(date -Iseconds)
     RUN_ELAPSED_SECONDS=$(( end_ts - start_ts ))
     return $rc
+}
+
+# pyscenic_preflight
+# Confirma que o 'pyscenic' realmente inicia antes de um lote (que pode levar
+# dias), para que um ambiente quebrado falhe uma única vez, logo no início, em
+# vez de falhar em cada linha do CSV.
+#
+# Também define PYSCENIC_ENV, o prefixo usado em toda chamada ao pyscenic.
+# Ele pré-carrega a libstdc++ do próprio ambiente conda: sem isso, o
+# numba/llvmlite instalados via pip carregam primeiro a do SISTEMA e, em
+# máquinas onde ela é mais antiga, o ICU (via sqlite3/loompy) quebra com
+# "CXXABI_1.3.15 not found". O caminho vem do próprio binário do pyscenic, e
+# não do hook activate.d do conda, então não depende de como o shell foi
+# configurado.
+PYSCENIC_ENV=(env)
+pyscenic_preflight() {
+    local bin lib output
+    if ! bin=$(command -v pyscenic); then
+        log_error "'pyscenic' não encontrado no PATH. Execute 'conda activate scenic' primeiro."
+        return 1
+    fi
+
+    lib="$(dirname "$(dirname "$bin")")/lib/libstdc++.so.6"
+    if [ -e "$lib" ]; then
+        PYSCENIC_ENV=(env "LD_PRELOAD=$lib${LD_PRELOAD:+:$LD_PRELOAD}")
+    fi
+
+    log_info "Verificando se o pyscenic inicia ($bin)..."
+    if ! output=$("${PYSCENIC_ENV[@]}" pyscenic --help 2>&1 < /dev/null); then
+        log_error "o pyscenic não inicia, então nada foi executado. Últimas linhas do erro:"
+        tail -n 5 <<< "$output" >&2
+        if [[ "$output" == *CXXABI* || "$output" == *GLIBCXX* ]]; then
+            log_error "Este é um conflito de libstdc++. Execute novamente scripts/instalacao/install_pyscenic_pycistarget.sh para reparar o ambiente."
+        else
+            log_error "Execute scripts/instalacao/verify_installation.sh para diagnosticar o ambiente."
+        fi
+        return 1
+    fi
+    return 0
 }
 
 # nproc_check <num_workers>
@@ -150,23 +192,117 @@ json_escape() {
     printf '%s' "$s"
 }
 
+# json_field <chave> <valor>
+# Imprime um par '"chave":valor'. Valores com aparência numérica são gravados
+# sem aspas; todo o resto é colocado entre aspas e escapado.
+json_field() {
+    if [[ "$2" =~ ^-?[0-9]+(\.[0-9]+)?$ ]]; then
+        printf '"%s":%s' "$1" "$2"
+    else
+        printf '"%s":"%s"' "$1" "$(json_escape "$2")"
+    fi
+}
+
+# metadata_has <json> <chave> <valor>
+# Verdadeiro se os metadados têm exatamente este valor para esta chave.
+metadata_has() {
+    local field
+    field=$(json_field "$2" "$3")
+    [[ "$1" == *"$field,"* || "$1" == *"$field}"* ]]
+}
+
+# metadata_get <json> <chave>
+# Imprime o valor de uma chave, ou nada se ela não existir.
+metadata_get() {
+    sed -nE "s/.*[{,]\"$2\":\"?([^\",}]*).*/\1/p" <<< "$1"
+}
+
+# file_sha256 <caminho>
+# Define FILE_SHA256 com o checksum do conteúdo de um arquivo. Cada arquivo é
+# lido só uma vez por lote, a menos que mude nesse meio-tempo.
+declare -A SHA256_CACHE=()
+file_sha256() {
+    local key
+    key="$1|$(stat -Lc '%s|%Y|%i' "$1")"
+    if [ -z "${SHA256_CACHE[$key]:-}" ]; then
+        SHA256_CACHE[$key]=$(sha256sum < "$1" | cut -d' ' -f1)
+    fi
+    FILE_SHA256="${SHA256_CACHE[$key]}"
+}
+
+# partial_path <caminho_saida>
+# Onde o pyscenic grava durante a execução. O arquivo só recebe o nome final
+# quando a execução termina bem, então um arquivo em output_path está sempre
+# completo.
+partial_path() {
+    echo "$(dirname "$1")/.partial_$(basename "$1")"
+}
+
+# lock_run <arquivo_de_trava> / unlock_run
+# Impede que dois processos trabalhem na mesma execução. O sistema libera a
+# trava sozinho se o processo morrer.
+lock_run() {
+    exec {LOCK_FD}> "$1"
+    if ! flock -n "$LOCK_FD"; then
+        exec {LOCK_FD}>&-
+        return 1
+    fi
+}
+unlock_run() {
+    exec {LOCK_FD}>&-
+}
+
+# check_existing_output <run_id> <caminho_json> <caminho_saida> [<chave> <valor> ...]
+# Decide o que fazer com uma saída que já existe, comparando o que afeta o
+# resultado (parâmetros e checksums dos arquivos de entrada) com o que está
+# registrado em seus metadados.
+# Código de saída: 0 = mesmos parâmetros e dados, ignorar; 1 = gerada com
+# outros, não mexer; 2 = deixada por uma execução que falhou ou foi
+# interrompida, refazer.
+check_existing_output() {
+    local run_id="$1" json_path="$2" output_path="$3"; shift 3
+    local meta="" old changed=0
+    [ -f "$json_path" ] && meta=$(< "$json_path")
+
+    if [[ "$meta" == *'"status":"RUNNING"'* || "$meta" == *'"status":"FAIL'* ]]; then
+        log_warn "[$run_id] a execução anterior falhou ou foi interrompida, refazendo: $output_path"
+        return 2
+    fi
+    if ! metadata_has "$meta" output_path "$output_path" || [[ "$meta" != *'_sha256":'* ]]; then
+        log_warn "[$run_id] a saída já existe, ignorando, mas não há registro dos parâmetros e dados que a geraram (use --force para reprocessar): $output_path"
+        return 0
+    fi
+    while [ "$#" -ge 2 ]; do
+        if ! metadata_has "$meta" "$1" "$2"; then
+            old=$(metadata_get "$meta" "$1")
+            if [[ "$1" == *_sha256 ]]; then
+                log_error "[$run_id] o conteúdo do arquivo ${1%_sha256} mudou desde que a saída existente foi gerada"
+            else
+                log_error "[$run_id] a saída existente foi gerada com $1='$old', mas a configuração pede '$2'"
+            fi
+            changed=1
+        fi
+        shift 2
+    done
+    if [ "$changed" -eq 1 ]; then
+        log_error "[$run_id] mantida como está: $output_path. Use outro --run-id para manter os dois resultados, ou --force para substituí-la."
+        return 1
+    fi
+    log_warn "[$run_id] a saída já existe, ignorando (use --force para reprocessar): $output_path"
+    return 0
+}
+
 # write_run_metadata_json <caminho_json> <chave1> <valor1> [<chave2> <valor2> ...]
 # Grava um pequeno objeto JSON com metadados da execução (parâmetros,
 # timestamps, tamanho da saída, etc.) ao lado do arquivo de log, para análise
 # programática posterior (ex.: agregar estatísticas entre várias réplicas).
-# Valores com aparência numérica são gravados sem aspas; todo o resto é
-# colocado entre aspas e escapado.
 write_run_metadata_json() {
     local json_path="$1"; shift
     local out="{" first=1
     while [ "$#" -ge 2 ]; do
-        local key="$1" value="$2"; shift 2
         [ "$first" -eq 1 ] && first=0 || out+=","
-        if [[ "$value" =~ ^-?[0-9]+(\.[0-9]+)?$ ]]; then
-            out+="\"$key\":$value"
-        else
-            out+="\"$key\":\"$(json_escape "$value")\""
-        fi
+        out+="$(json_field "$1" "$2")"
+        shift 2
     done
     out+="}"
     printf '%s\n' "$out" > "$json_path"

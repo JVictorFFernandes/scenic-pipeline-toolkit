@@ -13,6 +13,7 @@
 #   bash scripts/instalacao/verify_installation.sh
 #
 ENV_PYSCENIC="scenic"
+REQUIREMENTS_PYSCENIC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/requirements-scenic.txt"
 ENV_PYCISTARGET="pycistarget"
 FAILED=0
 
@@ -68,6 +69,14 @@ if [ -d "$ENV_PYSCENIC_PREFIX" ]; then
     pass "o ambiente conda '$ENV_PYSCENIC' existe ($ENV_PYSCENIC_PREFIX)"
     conda activate "$ENV_PYSCENIC_PREFIX"
 
+    # Sem isto, o pyscenic pode quebrar com "CXXABI_1.3.15 not found" em
+    # máquinas cuja libstdc++ do sistema é mais antiga que a do ambiente.
+    if [ -e "$CONDA_PREFIX/lib/libstdc++.so.6" ] && [ -f "$CONDA_PREFIX/etc/conda/activate.d/libstdcxx_preload.sh" ]; then
+        pass "hook de pré-carregamento da libstdc++ instalado"
+    else
+        fail "hook de pré-carregamento da libstdc++ ausente (execute install_pyscenic_pycistarget.sh novamente para adicioná-lo)"
+    fi
+
     if pyscenic --help >/dev/null 2>&1; then
         pass "o comando 'pyscenic' funciona"
     else
@@ -82,6 +91,31 @@ if [ -d "$ENV_PYSCENIC_PREFIX" ]; then
             fail "não foi possível importar '$mod' no ambiente '$ENV_PYSCENIC'"
         fi
     done
+
+    # Versões diferentes podem dar resultados diferentes entre máquinas.
+    if mismatches=$(python - "$REQUIREMENTS_PYSCENIC" 2>&1 <<'EOF'
+import sys
+from importlib.metadata import PackageNotFoundError, version
+
+bad = []
+for line in open(sys.argv[1]):
+    if line.strip() and not line.startswith("#"):
+        name, wanted = line.strip().split("==")
+        try:
+            found = version(name)
+        except PackageNotFoundError:
+            found = "não instalado"
+        if found != wanted:
+            bad.append(f"{name}: {found} (esperado: {wanted})")
+print("\n".join(bad))
+sys.exit(bool(bad))
+EOF
+    ); then
+        pass "todos os pacotes correspondem ao requirements-scenic.txt"
+    else
+        fail "há pacotes diferentes do requirements-scenic.txt (execute install_pyscenic_pycistarget.sh novamente para corrigir):"
+        echo "$mismatches"
+    fi
 
     # numpy>=1.24 removeu np.object/np.bool/np.int, que o pyscenic 0.12.1 usa
     # diretamente — isso importa sem erro, mas quebra no uso real, então
