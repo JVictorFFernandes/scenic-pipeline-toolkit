@@ -1,6 +1,6 @@
 # Dados de entrada/referência (grandes, específicos de máquina/execução — não versionados).
-# Cada pessoa baixa/gera isso localmente via scripts/install/ e
-# scripts/tests/setup_real_smoke_test.sh. Se a sua própria pasta de dados
+# Cada pessoa baixa/gera isso localmente via scripts/instalacao/ e
+# scripts/testes/setup_real_smoke_test.sh. Se a sua própria pasta de dados
 # (passada para scripts/generate_configs.py --data-dir) usar um nome
 # diferente, adicione-a aqui também.
 data/
@@ -9,11 +9,11 @@ test_data/
 
 # Tudo gerado por uma execução real — CSVs de configuração, logs e as
 # próprias saídas do pyscenic (adj/, regs/) — fica junto sob
-# artefatos/<project>/[<cell-line>/], gerado pelo scripts/generate_configs.py
+# artefatos/<projeto>/[<linhagem>/], gerado pelo scripts/generate_configs.py
 # e nunca escrito manualmente nem commitado. Ignora tudo diretamente sob
 # artefatos/ EXCETO artefatos/exemplos/, que guarda modelos rastreados e
 # seguros para compartilhar, usados no smoke test (veja
-# scripts/tests/setup_real_smoke_test.sh).
+# scripts/testes/setup_real_smoke_test.sh).
 artefatos/*
 !artefatos/exemplos/
 

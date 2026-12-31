@@ -15,7 +15,7 @@ comandos funcionam para qualquer linhagem celular ou experimento, alterando
 apenas a configuração gerada.
 
 > [!TIP]
-> **Novo por aqui?** Consulte o [Guia do Usuário](USER_GUIDE.md) para um
+> **Novo por aqui?** Consulte o [Guia do Usuário](GUIA_DO_USUARIO.md) para um
 > passo a passo detalhado, desde uma máquina limpa até sua primeira execução.
 > Este README serve como uma referência rápida após a configuração inicial.
 
@@ -41,7 +41,7 @@ flowchart LR
         Ctx["run_pyscenic_ctx.sh"]
     end
 
-    subgraph S5["artefatos/&lt;project&gt;/ — saídas e logs"]
+    subgraph S5["artefatos/&lt;projeto&gt;/ — saídas e logs"]
         direction LR
         Adj(["outs/adj/*.tsv"])
         Regulons(["outs/regs/*/*.csv"])
@@ -99,28 +99,28 @@ não os edite manualmente.
 
 ```bash
 python scripts/generate_configs.py   # prompts interativos
-python scripts/generate_configs.py --data-dir my_data --project my_project --cell-line HepG2 --run-id my_experiment --replicates 30   # automatizado
+python scripts/generate_configs.py --data-dir meus_dados --project meu_projeto --cell-line HepG2 --run-id meu_experimento --replicates 30   # automatizado
 ```
 
 | Localizado na pasta de dados     | Usado para                       |
 |----------------------------------|----------------------------------|
 | um arquivo `.loom`               | matriz de expressão              |
 | um arquivo `*tfs*.txt`           | reguladores candidatos (`grn`)   |
-| pares `.feather`+`.tbl` por FT   | uma execução de `ctx` por FT     |
+| pares `.feather`+`.tbl` por FT, com nome `motifs_plus_<FT>...` (o `.tbl` também pode ser `pptf_<FT>.tbl`) | uma execução de `ctx` por FT     |
 | um par genérico extra (opcional) | execução de controle (*baseline*) do `ctx` (`--no-baseline` para ignorar) |
 
 Cada execução adiciona um novo **par de arquivos** com carimbo de data/hora (*timestamp*)
 a uma pasta `configs/` estável — nada é sobrescrito, garantindo uma trilha de
 auditoria completa. Os diretórios `logs/` e `outs/` ficam no mesmo nível da pasta
 `configs/`, de modo que tudo relacionado a um projeto/linhagem celular fique
-reunido sob um único diretório `artefatos/<project>/`:
+reunido sob um único diretório `artefatos/<projeto>/`:
 
 ```
-artefatos/<project>/[<cell-line>/]configs/grn_runs_<timestamp>.local.csv
-artefatos/<project>/[<cell-line>/]configs/ctx_runs_<timestamp>.local.csv
-artefatos/<project>/[<cell-line>/]logs/...          (gerado ao executar grn/ctx)
-artefatos/<project>/[<cell-line>/]outs/adj/...      (gerado pelo grn)
-artefatos/<project>/[<cell-line>/]outs/regs/...     (gerado pelo ctx)
+artefatos/<projeto>/[<linhagem>/]configs/grn_runs_<data_hora>.local.csv
+artefatos/<projeto>/[<linhagem>/]configs/ctx_runs_<data_hora>.local.csv
+artefatos/<projeto>/[<linhagem>/]logs/...          (gerado ao executar grn/ctx)
+artefatos/<projeto>/[<linhagem>/]outs/adj/...      (gerado pelo grn)
+artefatos/<projeto>/[<linhagem>/]outs/regs/...     (gerado pelo ctx)
 ```
 
 `--project` agrupa execuções relacionadas (ex.: todos os experimentos com FTs canônicos);
@@ -137,8 +137,22 @@ seguem esta estrutura — consulte [Telemetria](#telemetria).
 
 `--replicates N` executa o `grn` de forma independente N vezes, combinando cada réplica
 com todos os FTs no `ctx` — projetado para um servidor dedicado, não para um laptop
-(consulte [Notas](#notas)). Cada réplica recebe `seed=<N>` para reprodutibilidade
-(`--no-seed` para desativar).
+(consulte [Notas](#notas)). Cada réplica usa o próprio número como seed, para
+reprodutibilidade (`--no-seed` para desativar).
+
+Para dividir as réplicas entre máquinas, dê a cada uma um intervalo diferente:
+
+```bash
+python scripts/generate_configs.py ... --replicates 15                        # máquina A: 1-15
+python scripts/generate_configs.py ... --replicates 15 --replicate-start 16   # máquina B: 16-30
+```
+
+Sem o `--replicate-start`, as duas máquinas gerariam as mesmas seeds e, portanto,
+as mesmas redes.
+
+Se faltar o `.feather` ou o `.tbl` de um FT, ou se um arquivo por FT tiver um nome
+inesperado, o gerador para sem gravar nada, para que uma cópia incompleta dos dados
+não rode menos FTs sem avisar. Passe `--skip-incomplete` para seguir sem eles.
 
 Para outros parâmetros (`--nes-threshold`, `--mode`, `--outs-dir`, `--loom`/`--tfs`,
 `--baseline-feather`/`--baseline-tbl`, ...) — consulte `--help`.
@@ -146,7 +160,7 @@ Para outros parâmetros (`--nes-threshold`, `--mode`, `--outs-dir`, `--loom`/`--
 ## 3. Executando o `pyscenic grn`
 
 ```bash
-bash scripts/run_pyscenic_grn.sh [config.csv]
+bash scripts/run_pyscenic_grn.sh <config.csv>
 ```
 
 Transmite a saída do `pyscenic` em tempo real (também salva integralmente em um
@@ -157,7 +171,7 @@ tempo decorrido, tamanho da saída e os parâmetros utilizados.
 ## 4. Executando o `pyscenic ctx`
 
 ```bash
-bash scripts/run_pyscenic_ctx.sh [config.csv]
+bash scripts/run_pyscenic_ctx.sh <config.csv>
 ```
 
 Mesmo comportamento do `grn`. Com `--mode dask_multiprocessing` (padrão do gerador),
@@ -168,30 +182,33 @@ você também verá a barra de progresso em tempo real do `pyscenic`
 
 O `grn`/`ctx` gravam seus logs em um diretório `logs/` que fica no **mesmo nível
 da pasta `configs/` onde está o CSV executado** — ex.:
-`artefatos/<project>/[<cell-line>/]logs/` — em vez de uma pasta global única, mantendo
+`artefatos/<projeto>/[<linhagem>/]logs/` — em vez de uma pasta global única, mantendo
 juntos as configurações, os resultados e todo o histórico de execução de um projeto:
 
 ```
-artefatos/<project>/[<cell-line>/]logs/<grn|ctx>_<run_id>.log
-artefatos/<project>/[<cell-line>/]logs/<grn|ctx>_summary_<date>.csv
-artefatos/<project>/[<cell-line>/]logs/<grn|ctx>_<run_id>.meta.json
+artefatos/<projeto>/[<linhagem>/]logs/<grn|ctx>_<run_id>.log
+artefatos/<projeto>/[<linhagem>/]logs/<grn|ctx>_summary_<data>.csv
+artefatos/<projeto>/[<linhagem>/]logs/<grn|ctx>_<run_id>.meta.json
 ```
 
 O CSV de resumo contém uma linha por execução (`elapsed_seconds`, `output_size_bytes`,
 parâmetros utilizados, `started_at`/`finished_at`); o arquivo complementar (*sidecar*)
 `.meta.json` traz as mesmas informações acrescidas do comando exato, nome do host
-(*hostname*) e contagem de arestas/regulons — ideal para consolidar estatísticas
+(*hostname*), checksums dos arquivos de entrada e contagem de arestas (`grn`) ou de motivos e regulons (`ctx`) — ideal para consolidar estatísticas
 entre múltiplas réplicas sem precisar reprocessar os logs:
 
 ```json
-{"run_id": "my_experiment", "status": "OK", "command": "pyscenic grn ...",
+{"run_id": "meu_experimento", "status": "OK", "command": "pyscenic grn ...",
  "n_edges": 2495, "output_size_bytes": 79667, "elapsed_seconds": 12,
  "started_at": "2026-01-01T10:00:00-03:00", "finished_at": "2026-01-01T10:00:12-03:00",
- "hostname": "my-server", "log_file": "artefatos/my_project/logs/grn_my_experiment.log", "...": "..."}
+ "hostname": "meu-servidor", "log_file": "artefatos/meu_projeto/logs/grn_meu_experimento.log", "...": "..."}
 ```
 
+No `ctx`, `n_motifs` conta os pares FT+motivo enriquecidos (linhas da saída) e
+`n_regulons` conta os regulons que eles formam, um por FT.
+
 Os resultados seguem o mesmo layout de projeto/linhagem celular por padrão:
-`artefatos/<project>/[<cell-line>/]outs/adj/...` e `.../outs/regs/...` —
+`artefatos/<projeto>/[<linhagem>/]outs/adj/...` e `.../outs/regs/...` —
 consulte a [seção 2](#2-configurando-uma-execução).
 
 ## 5. Flags
@@ -204,7 +221,14 @@ Ambos os scripts aceitam:
 | `--force`    | Reprocessa uma linha mesmo se o seu `output_path` já existir.        |
 | `--quiet`    | Desativa o streaming ao vivo; grava apenas no arquivo de log (nohup/cron). |
 
-Por padrão, uma linha é **ignorada** (*skipped*) se o `output_path` já existir e não estiver vazio.
+Por padrão, uma linha é **ignorada** (*skipped*) se o `output_path` já existir e tiver
+sido gerado com os mesmos parâmetros e arquivos de entrada (comparados pelo conteúdo,
+com SHA-256). Se algo mudou (ex.: outro limiar de NES com o mesmo `--run-id`, ou um
+`.loom` atualizado), a linha é marcada como `FAIL_PARAMS` e o arquivo existente é mantido.
+
+Uma saída só recebe o nome final quando a execução termina bem; até lá, ela é um arquivo
+oculto `.partial_*` na mesma pasta. Assim, o `ctx` nunca usa uma rede que o `grn` não
+terminou, e uma execução interrompida é simplesmente refeita.
 
 ## 6. O que fazer quando uma execução falha
 
@@ -213,12 +237,29 @@ Por padrão, uma linha é **ignorada** (*skipped*) se o `output_path` já existi
 | `OK`          | Executou e a saída passou na validação.                               |
 | `SKIPPED`     | A saída já existia e não foi reexecutada.                             |
 | `FAIL_INPUT`  | Um arquivo de entrada no CSV não existe ou está vazio.                |
-| `FAIL_RUN`    | O `pyscenic` encerrou com erro — veja o log ao lado da configuração.  |
-| `FAIL_OUTPUT` | Executou, mas a saída estava vazia ou sem as colunas esperadas.       |
+| `FAIL_PARAMS` | A saída existente veio de outros parâmetros ou de arquivos de entrada com outro conteúdo. Use outro `--run-id`, ou `--force` para substituí-la. |
+| `FAIL_BUSY`   | Outro processo já está trabalhando nesta execução.                    |
+| `FAIL_RUN`    | O `pyscenic` encerrou com erro, ou pulou parte do trabalho (geralmente falta de memória: tente menos workers) — veja o log ao lado da configuração.  |
+| `EMPTY`       | O `ctx` rodou bem, mas nenhum motivo passou do limiar de NES. Não é uma falha. |
+| `FAIL_OUTPUT` | Executou, mas a saída é inválida (ou, no `grn`, não tem arestas).     |
 
 Para qualquer erro `FAIL_*`, verifique o arquivo `<grn|ctx>_<run_id>.log` na pasta `logs/`
 ao lado do CSV de configuração executado (consulte [Telemetria](#telemetria)) para
 acessar a saída completa (`stdout`/`stderr`) do `pyscenic`.
+
+Alguns problemas não fazem a execução falhar, mas aparecem como `[WARN]`, pois podem
+ser legítimos. Confira-os antes de confiar no resultado:
+
+- **Módulos descartados** (`n_skipped_modules` no resumo do `ctx`): 20% ou mais dos
+  genes de um módulo não estão no `.feather`.
+- **FT sem regulon**: ele não está na rede do `grn`, ou a saída não tem nada para ele
+  (o que também pode significar que o `.tbl` é de outro FT).
+- **Menos da metade da lista de FTs na rede**: a lista e o `.loom` podem usar nomes de
+  genes diferentes.
+
+Antes da primeira linha, os dois scripts verificam se o próprio `pyscenic` inicia e
+param imediatamente (código de saída 2) se isso não acontecer. Se o erro mencionar
+`CXXABI_... not found`, execute o instalador novamente: ele repara o ambiente existente.
 
 ## 7. Smoke test com arquivos reais do AERTSLAB (opcional)
 
@@ -240,8 +281,8 @@ que os regulons identificados tenham relevância biológica.
 
 ## Painel do Dask (Dashboard)
 
-Tanto o `grn` quanto o `ctx` utilizam o [Dask](https://www.dask.org/), que inicializa
-seu próprio painel web durante a execução. Acesse **http://localhost:8787**
+O `grn` roda em um cluster local do [Dask](https://www.dask.org/), que inicializa seu
+próprio painel web durante a execução (o `ctx`, no modo padrão, não tem painel). Acesse **http://localhost:8787**
 em um navegador enquanto uma execução estiver em andamento para acompanhar em tempo real
 a conclusão das tarefas, o uso de CPU/memória por worker e o grafo de execução
 (se a porta estiver ocupada, a saída no terminal informará a porta alternativa utilizada).
@@ -254,7 +295,7 @@ scripts/instalacao/                   scripts de instalação (pyscenic + pycist
 scripts/                              scripts genéricos de grn/ctx + generate_configs.py + lib/common.sh
 scripts/testes/                       scripts exclusivos para smoke test (não fazem parte de execuções reais)
 artefatos/exemplos/                   CSVs de exemplo/smoke test rastreados (consulte a seção 7) — exceção no .gitignore
-artefatos/<project>/[<cell-line>/]    configs/, logs/ e outs/ de execuções reais, agrupados (não versionados)
+artefatos/<projeto>/[<linhagem>/]     configs/, logs/ e outs/ de execuções reais, agrupados (não versionados)
 referencias/                          scripts bash monouso originais que este toolkit
                                        generaliza — mantidos apenas para histórico e contexto, não devem ser executados
 data/, downloads/                     dados de entrada (não versionados, consulte o .gitignore)
@@ -273,9 +314,17 @@ data/, downloads/                     dados de entrada (não versionados, consul
   (consulte a [seção 1](#1-instalação)). Nunca execute `pip install pycistarget`
   dentro do ambiente `scenic`; se isso acontecer, recrie-o:
   `conda env remove -n scenic -y` e execute o script de instalação novamente.
+- O ambiente `scenic` é instalado a partir de
+  `scripts/instalacao/requirements-scenic.txt`, com todos os pacotes em versões exatas,
+  para que os resultados sejam comparáveis entre máquinas. Se esse arquivo mudar,
+  execute o instalador novamente.
 - O `pyscenic 0.12.1` (2022) utiliza `np.object`/`np.bool`/`np.int`, tipos removidos
   a partir do NumPy 1.24 — o instalador fixa `numpy==1.23.5` + `numba==0.56.4` +
   `llvmlite==0.39.1`. Não atualize o NumPy nesse ambiente.
+- O `numba`/`llvmlite` do pip carregam primeiro a `libstdc++` do sistema, o que quebra o
+  `pyscenic` (`CXXABI_1.3.15 not found`) em máquinas onde ela é mais antiga que a do
+  conda. O instalador e os scripts de execução pré-carregam a cópia do próprio ambiente
+  (`LD_PRELOAD`), então nada precisa ser configurado manualmente.
 - O `pyscenic grn` (via `arboreto`) falha com o backend `dask-expr` do Dask
   (padrão desde a versão 2024.03.0) — o instalador fixa `dask==2023.5.0` +
   `distributed==2023.5.0`. Também não atualize o Dask nesse ambiente.
