@@ -33,13 +33,15 @@ require_file() {
     return 0
 }
 
-# validate_csv_output <path> <col1> [col2 ...]
+# validate_csv_output <path> <header_lines> <col1> [col2 ...]
 # Checks that the output file exists, isn't empty, and contains the expected
 # columns in the header (substring match, order not required).
+# header_lines is 1 for grn and 3 for ctx (pandas MultiIndex header).
 # Returns the number of data rows (excluding header) via the global variable
-# VALIDATE_NROWS.
+# VALIDATE_NROWS. Exit code: 0 = has data, 1 = invalid file, 2 = valid header
+# but no data rows (the caller decides whether that's an error).
 validate_csv_output() {
-    local path="$1"; shift
+    local path="$1" header_lines="$2"; shift 2
     local expected_cols=("$@")
 
     if [ ! -f "$path" ]; then
@@ -51,10 +53,8 @@ validate_csv_output() {
         return 1
     fi
 
-    # pyscenic ctx writes a multi-line header (pandas MultiIndex), so we
-    # search the first few lines instead of just the first one.
     local header
-    header=$(head -n 3 "$path")
+    header=$(head -n "$header_lines" "$path")
     local col
     for col in "${expected_cols[@]}"; do
         if [[ "$header" != *"$col"* ]]; then
@@ -63,10 +63,10 @@ validate_csv_output() {
         fi
     done
 
-    VALIDATE_NROWS=$(( $(wc -l < "$path") - 1 ))
+    VALIDATE_NROWS=$(( $(wc -l < "$path") - header_lines ))
     if [ "$VALIDATE_NROWS" -le 0 ]; then
-        log_error "output has no data rows: $path"
-        return 1
+        VALIDATE_NROWS=0
+        return 2
     fi
     return 0
 }
@@ -84,7 +84,8 @@ NOISY_LIVE_PATTERN='pkg_resources is deprecated|from pkg_resources import|Note o
 # streams live to the terminal (filtering out NOISY_LIVE_PATTERN from what's
 # shown live, not from the log file), and returns the command's exit code
 # (deliberately not using 'set -e' here — the caller decides what to do on
-# failure).
+# failure). The command gets an empty stdin: the calling scripts read their
+# CSV through stdin, so a command reading it would swallow the next rows.
 #
 # Streaming live matters here: with --mode dask_multiprocessing, "pyscenic
 # ctx" already prints a real percentage progress bar (dask.diagnostics.
@@ -103,10 +104,10 @@ run_and_log() {
     RUN_STARTED_AT=$(date -Iseconds)
     start_ts=$(date +%s)
     if [ "${QUIET:-0}" -eq 1 ]; then
-        "$@" > "$logfile" 2>&1
+        "$@" > "$logfile" 2>&1 < /dev/null
         local rc=$?
     else
-        "$@" 2>&1 | tee "$logfile" | grep -Ev "$NOISY_LIVE_PATTERN"
+        "$@" 2>&1 < /dev/null | tee "$logfile" | grep -Ev "$NOISY_LIVE_PATTERN"
         local rc=${PIPESTATUS[0]}
     fi
     end_ts=$(date +%s)
@@ -185,22 +186,71 @@ json_escape() {
     printf '%s' "$s"
 }
 
+# json_field <key> <value>
+# Prints one '"key":value' pair. Numeric-looking values are written
+# unquoted; everything else is quoted and escaped.
+json_field() {
+    if [[ "$2" =~ ^-?[0-9]+(\.[0-9]+)?$ ]]; then
+        printf '"%s":%s' "$1" "$2"
+    else
+        printf '"%s":"%s"' "$1" "$(json_escape "$2")"
+    fi
+}
+
+# metadata_has <json> <key> <value>
+# True if the metadata has exactly this value for this key.
+metadata_has() {
+    local field
+    field=$(json_field "$2" "$3")
+    [[ "$1" == *"$field,"* || "$1" == *"$field}"* ]]
+}
+
+# check_existing_output <run_id> <json_path> <output_path> [<key> <value> ...]
+# Decides what to do with an output that already exists, by comparing the
+# parameters that affect the result with the ones recorded in its metadata
+# (num_workers and mode are left out: they only affect speed).
+# Exit code: 0 = same parameters, skip it; 1 = produced with other
+# parameters, don't touch it; 2 = left by a failed/interrupted run, redo it.
+check_existing_output() {
+    local run_id="$1" json_path="$2" output_path="$3"; shift 3
+    local meta="" old changed=0
+    [ -f "$json_path" ] && meta=$(< "$json_path")
+
+    if [[ "$meta" == *'"status":"RUNNING"'* || "$meta" == *'"status":"FAIL'* ]]; then
+        log_warn "[$run_id] the previous run failed or was interrupted, redoing it: $output_path"
+        return 2
+    fi
+    if ! metadata_has "$meta" output_path "$output_path"; then
+        log_warn "[$run_id] output already exists, skipping, but there's no record of the parameters that produced it (use --force to reprocess): $output_path"
+        return 0
+    fi
+    while [ "$#" -ge 2 ]; do
+        if ! metadata_has "$meta" "$1" "$2"; then
+            old=$(sed -nE "s/.*[{,]\"$1\":\"?([^\",}]*).*/\1/p" <<< "$meta")
+            log_error "[$run_id] existing output was produced with $1='$old', but the config asks for '$2'"
+            changed=1
+        fi
+        shift 2
+    done
+    if [ "$changed" -eq 1 ]; then
+        log_error "[$run_id] kept as is: $output_path. Use another --run-id to keep both results, or --force to replace it."
+        return 1
+    fi
+    log_warn "[$run_id] output already exists, skipping (use --force to reprocess): $output_path"
+    return 0
+}
+
 # write_run_metadata_json <json_path> <key1> <value1> [<key2> <value2> ...]
 # Writes a small JSON object of run metadata (parameters, timestamps,
 # output size, etc.) next to the log file, for later programmatic analysis
-# (e.g. aggregating stats across many replicates). Numeric-looking values
-# are written unquoted; everything else is quoted and escaped.
+# (e.g. aggregating stats across many replicates).
 write_run_metadata_json() {
     local json_path="$1"; shift
     local out="{" first=1
     while [ "$#" -ge 2 ]; do
-        local key="$1" value="$2"; shift 2
         [ "$first" -eq 1 ] && first=0 || out+=","
-        if [[ "$value" =~ ^-?[0-9]+(\.[0-9]+)?$ ]]; then
-            out+="\"$key\":$value"
-        else
-            out+="\"$key\":\"$(json_escape "$value")\""
-        fi
+        out+="$(json_field "$1" "$2")"
+        shift 2
     done
     out+="}"
     printf '%s\n' "$out" > "$json_path"

@@ -23,6 +23,7 @@ no direct pushes, no force pushes, and every change lands via a reviewed PR.
    shellcheck scripts/**/*.sh          # or your editor's shellcheck integration
    ruff check .
    bash -n scripts/**/*.sh references/*.sh   # syntax-only sanity check
+   bash scripts/tests/test_pipeline.sh       # fast tests, no conda needed
    ```
 
 4. Push and open a PR against `main`:
@@ -37,7 +38,7 @@ no direct pushes, no force pushes, and every change lands via a reviewed PR.
 5. A PR needs:
    - **1 approval** (from a Code Owner, once your change touches an area
      listed in `.github/CODEOWNERS`).
-   - **CI passing** (shellcheck, ruff, and a bash syntax check).
+   - **CI passing** (shellcheck, ruff, a bash syntax check, and the tests).
    - **All review conversations resolved.**
 
 6. Merge method is **Squash and merge** — your branch's commit history

@@ -13,6 +13,7 @@
 #   bash scripts/install/verify_installation.sh
 #
 ENV_PYSCENIC="scenic"
+REQUIREMENTS_PYSCENIC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/requirements-scenic.txt"
 ENV_PYCISTARGET="pycistarget"
 FAILED=0
 
@@ -89,6 +90,31 @@ if [ -d "$ENV_PYSCENIC_PREFIX" ]; then
             fail "could not import '$mod' in the '$ENV_PYSCENIC' environment"
         fi
     done
+
+    # Different versions can give different results across machines.
+    if mismatches=$(python - "$REQUIREMENTS_PYSCENIC" 2>&1 <<'EOF'
+import sys
+from importlib.metadata import PackageNotFoundError, version
+
+bad = []
+for line in open(sys.argv[1]):
+    if line.strip() and not line.startswith("#"):
+        name, wanted = line.strip().split("==")
+        try:
+            found = version(name)
+        except PackageNotFoundError:
+            found = "not installed"
+        if found != wanted:
+            bad.append(f"{name}: {found} (expected {wanted})")
+print("\n".join(bad))
+sys.exit(bool(bad))
+EOF
+    ); then
+        pass "all packages match requirements-scenic.txt"
+    else
+        fail "packages differ from requirements-scenic.txt (re-run install_pyscenic_pycistarget.sh to fix):"
+        echo "$mismatches"
+    fi
 
     # numpy>=1.24 removed np.object/np.bool/np.int, which pyscenic 0.12.1
     # uses directly — this imports without error but breaks in real use, so

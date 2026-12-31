@@ -104,7 +104,7 @@ python scripts/generate_configs.py --data-dir my_data --project my_project --cel
 |----------------------------------|----------------------------------|
 | one `.loom`                      | expression matrix                |
 | one `*tfs*.txt`                  | candidate regulators (`grn`)     |
-| `.feather`+`.tbl` pairs per TF   | one `ctx` run per TF              |
+| `.feather`+`.tbl` pairs per TF, named `motifs_plus_<TF>...` (`.tbl` can also be `pptf_<TF>.tbl`) | one `ctx` run per TF |
 | one extra generic pair (optional)| baseline `ctx` run (`--no-baseline` to skip) |
 
 Each run adds a new, timestamped **file pair** to a stable `configs/`
@@ -135,7 +135,18 @@ folder) follow this layout — see [Telemetry](#telemetry).
 
 `--replicates N` runs `grn` independently N times, each crossed with every
 TF for `ctx` — meant for a real server, not a laptop (see [Notes](#notes)).
-Each replicate gets `seed=<N>` for reproducibility (`--no-seed` to disable).
+Each replicate gets its own number as the seed, for reproducibility
+(`--no-seed` to disable).
+
+To split replicates across machines, give each one a different range:
+
+```bash
+python scripts/generate_configs.py ... --replicates 15                        # machine A: 1-15
+python scripts/generate_configs.py ... --replicates 15 --replicate-start 16   # machine B: 16-30
+```
+
+Without `--replicate-start`, both machines would produce the same seeds, and
+therefore the same networks.
 
 Other flags (`--nes-threshold`, `--mode`, `--outs-dir`, `--loom`/`--tfs`,
 `--baseline-feather`/`--baseline-tbl`, ...) — see `--help`.
@@ -178,7 +189,7 @@ artifacts/<project>/[<cell-line>/]logs/<grn|ctx>_<run_id>.meta.json
 The summary CSV has one row per run (`elapsed_seconds`, `output_size_bytes`,
 the parameters used, `started_at`/`finished_at`); the `.meta.json` sidecar
 has the same information plus the exact command, hostname, and
-edge/regulon count — handy for aggregating stats across many replicates
+edge count (`grn`) or motif and regulon counts (`ctx`) — handy for aggregating stats across many replicates
 without re-parsing logs:
 
 ```json
@@ -187,6 +198,9 @@ without re-parsing logs:
  "started_at": "2026-01-01T10:00:00-03:00", "finished_at": "2026-01-01T10:00:12-03:00",
  "hostname": "my-server", "log_file": "artifacts/my_project/logs/grn_my_experiment.log", "...": "..."}
 ```
+
+For `ctx`, `n_motifs` counts the enriched TF+motif pairs (rows in the output)
+and `n_regulons` counts the regulons they form, one per TF.
 
 Results themselves follow the same project/cell-line layout by default:
 `artifacts/<project>/[<cell-line>/]outs/adj/...` and `.../outs/regs/...` —
@@ -202,8 +216,10 @@ Both scripts accept:
 | `--force`    | Reprocess a row even if its `output_path` already exists.            |
 | `--quiet`    | Disable live streaming; write only to the log file (nohup/cron).     |
 
-By default, a row is **skipped** if `output_path` already exists and isn't
-empty.
+By default, a row is **skipped** if `output_path` already exists and was
+produced with the same parameters. If they changed (e.g. another NES
+threshold under the same `--run-id`), it's marked `FAIL_PARAMS` and the
+existing file is kept. Outputs left by a failed or interrupted run are redone.
 
 ## 6. What to do when a run fails
 
@@ -212,8 +228,10 @@ empty.
 | `OK`          | Ran and the output passed validation.                                |
 | `SKIPPED`     | Output already existed, wasn't redone.                                |
 | `FAIL_INPUT`  | An input file in the CSV doesn't exist or is empty.                  |
+| `FAIL_PARAMS` | The existing output came from other parameters, or from an older `adj`. Use another `--run-id`, or `--force` to replace it. |
 | `FAIL_RUN`    | `pyscenic` exited with an error — see the log next to the config.    |
-| `FAIL_OUTPUT` | It ran, but the output was empty or missing expected columns.        |
+| `EMPTY`       | `ctx` ran fine, but no motif passed the NES threshold. Not a failure. |
+| `FAIL_OUTPUT` | It ran, but the output is invalid (or, for `grn`, has no edges).     |
 
 For any `FAIL_*`, check `<grn|ctx>_<run_id>.log` in the `logs/` folder next
 to the config CSV you ran (see [Telemetry](#telemetry)) for the full
@@ -243,8 +261,9 @@ regulons found are biologically meaningful.
 
 ## Dask dashboard
 
-Both `grn` and `ctx` run on [Dask](https://www.dask.org/), which starts its
-own web dashboard for the duration of the run. Open **http://localhost:8787**
+`grn` runs on a local [Dask](https://www.dask.org/) cluster, which starts its
+own web dashboard for the duration of the run (`ctx`, in its default mode,
+doesn't have one). Open **http://localhost:8787**
 in a browser while a run is in progress to see live task completion,
 per-worker CPU/memory, and a task graph (if that port is taken, the
 terminal output prints the port it fell back to). Optional — it closes
@@ -275,6 +294,10 @@ data/, downloads/                     input data (not versioned, see .gitignore)
   (see [section 1](#1-installation)). Never `pip install pycistarget`
   inside the `scenic` environment; if that happens, recreate it:
   `conda env remove -n scenic -y` then rerun the installer.
+- The `scenic` environment is installed from
+  `scripts/install/requirements-scenic.txt`, with every package at an exact
+  version, so results are comparable across machines. After pulling a change
+  to that file, re-run the installer.
 - `pyscenic 0.12.1` (2022) uses `np.object`/`np.bool`/`np.int`, removed by
   NumPy 1.24 — the installer pins `numpy==1.23.5` + `numba==0.56.4` +
   `llvmlite==0.39.1`. Don't upgrade numpy in that environment.

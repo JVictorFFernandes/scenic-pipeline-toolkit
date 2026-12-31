@@ -24,28 +24,27 @@ ENV_PYCISTARGET="pycistarget"
 PYTHON_VERSION_PYSCENIC="3.10"
 PYTHON_VERSION_PYCISTARGET="3.11"
 MINIFORGE_DIR="$HOME/miniforge3"
-PYSCENIC_VERSION="0.12.1"
 PYCISTARGET_REF="v1.1"  # GitHub tag (not on PyPI, see installation below)
 # setuptools>=82 removed the pkg_resources module, which ctxcore and
 # pycistarget (older packages) still import directly. We pin it below 82.
 SETUPTOOLS_SPEC="setuptools<82"
+# Exact versions of everything in the '$ENV_PYSCENIC' environment, so results
+# are comparable across machines. Why some are held back:
+#
 # pyscenic 0.12.1 uses np.object/np.bool/np.int directly in its source code
 # — aliases that NumPy removed in version 1.24 (Dec/2022). Without pinning
 # an older version, pip installs the latest numpy available and pyscenic
 # breaks. numba==0.56.4 is the version compatible with numpy 1.18-1.23
 # (official numba support matrix), and llvmlite==0.39.1 is the one that
 # pairs with that numba.
-NUMPY_SPEC="numpy==1.23.5"
-NUMBA_SPEC="numba==0.56.4"
-LLVMLITE_SPEC="llvmlite==0.39.1"
+#
 # arboreto 0.1.6 (used by "pyscenic grn") calls dask.dataframe.from_delayed
 # with an EMPTY list by default (include_meta=False) — this was always
 # tolerated by "classic" dask, but since version 2024.03.0 the new
 # dask-expr backend started raising an error in this case ("Must supply at
 # least one delayed object"). We pin dask/distributed to a version before
 # that change.
-DASK_SPEC="dask[dataframe]==2023.5.0"
-DISTRIBUTED_SPEC="distributed==2023.5.0"
+REQUIREMENTS_PYSCENIC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/requirements-scenic.txt"
 
 LIBSTDCXX_HOOK="libstdcxx_preload.sh"
 
@@ -174,35 +173,14 @@ fi
 log "4/6 pyscenic (pip, environment '$ENV_PYSCENIC')"
 python -m pip install --upgrade pip "$SETUPTOOLS_SPEC" wheel
 
-# Check whether everything is already at the right version (real
-# idempotency, not just "imports without error" — a too-new numpy IMPORTS
-# fine, it only breaks once it's actually used).
-NEEDS_INSTALL=0
-if ! python -c "import pyscenic" >/dev/null 2>&1; then
-    NEEDS_INSTALL=1
-fi
-if ! python -c "import numpy; assert numpy.__version__ == '1.23.5'" >/dev/null 2>&1; then
-    NEEDS_INSTALL=1
-fi
-if ! python -c "import dask; assert dask.__version__ == '2023.5.0'" >/dev/null 2>&1; then
-    NEEDS_INSTALL=1
-fi
-
-if [ "$NEEDS_INSTALL" -eq 0 ]; then
-    echo "pyscenic + numpy/numba/llvmlite/dask are already at the right versions in '$ENV_PYSCENIC', skipping."
-else
-    # Installed together in a single call so pip's resolver gets the
-    # compatible versions right in one go, instead of installing then fixing.
-    pip install "$NUMPY_SPEC" "$NUMBA_SPEC" "$LLVMLITE_SPEC" "$DASK_SPEC" "$DISTRIBUTED_SPEC" "pyscenic==${PYSCENIC_VERSION}"
-fi
+# pip skips whatever is already at the right version, and brings anything
+# else (e.g. an environment from before this file existed) to it.
+pip install -r "$REQUIREMENTS_PYSCENIC"
 # dask-expr (the new backend's package) may be left orphaned from a previous
 # attempt with a newer dask — dask 2023.5.0 doesn't use or need it.
 if python -c "import dask_expr" >/dev/null 2>&1; then
     pip uninstall -y dask-expr
 fi
-# Re-enforce the pins after installation, in case some dependency pulled in
-# newer versions without meaning to.
-pip install --upgrade "$SETUPTOOLS_SPEC" "$NUMPY_SPEC" "$NUMBA_SPEC" "$LLVMLITE_SPEC" "$DASK_SPEC" "$DISTRIBUTED_SPEC"
 
 conda deactivate
 

@@ -78,8 +78,6 @@ log_info "Using config: $CONFIG_CSV ($TOTAL_ROWS run(s))"
 ANY_FAILED=0
 ROW_NUM=0
 
-# Reading with IFS on a dedicated file descriptor so nothing conflicts with
-# anything the pyscenic command might read from stdin.
 while IFS=',' read -r run_id loom_path tfs_path output_path num_workers method seed || [ -n "$run_id" ]; do
     ROW_NUM=$((ROW_NUM + 1))
     [ "$ROW_NUM" -eq 1 ] && continue  # skip header
@@ -105,8 +103,12 @@ while IFS=',' read -r run_id loom_path tfs_path output_path num_workers method s
     # -s (not just -f): a previous run that crashed mid-write can leave a
     # 0-byte output file, which should be retried, not treated as done.
     if [ -z "$STATUS" ] && [ -s "$output_path" ] && [ "$FORCE" -eq 0 ]; then
-        log_warn "[$run_id] output already exists, skipping (use --force to reprocess): $output_path"
-        STATUS="SKIPPED"
+        check_existing_output "$run_id" "$METAFILE" "$output_path" \
+            loom_path "$loom_path" tfs_path "$tfs_path" method "$method" seed "$seed"
+        case $? in
+            0) STATUS="SKIPPED" ;;
+            1) STATUS="FAIL_PARAMS" ;;
+        esac
     fi
 
     if [ -z "$STATUS" ]; then
@@ -122,13 +124,17 @@ while IFS=',' read -r run_id loom_path tfs_path output_path num_workers method s
             STATUS="DRY_RUN"
         else
             log_info "[$run_id] running: ${CMD[*]}"
+            # Replaced when the run ends; if it's killed, this is what tells
+            # the next attempt that the output can't be trusted.
+            write_run_metadata_json "$METAFILE" run_id "$run_id" status RUNNING
             if run_and_log "$LOGFILE" -- "${PYSCENIC_ENV[@]}" "${CMD[@]}"; then
-                if validate_csv_output "$output_path" "TF" "target" "importance"; then
+                if validate_csv_output "$output_path" 1 "TF" "target" "importance"; then
                     STATUS="OK"
                     NEDGES="$VALIDATE_NROWS"
                     log_ok "[$run_id] finished in ${RUN_ELAPSED_SECONDS}s, $NEDGES edges generated"
                 else
                     STATUS="FAIL_OUTPUT"
+                    log_error "[$run_id] output is invalid or has no edges, see $LOGFILE"
                 fi
             else
                 STATUS="FAIL_RUN"

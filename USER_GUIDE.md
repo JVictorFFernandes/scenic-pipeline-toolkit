@@ -54,9 +54,10 @@ conda activate scenic
 Create a folder (any name, anywhere) and put these inside it:
 - Your `.loom` expression matrix.
 - Your TF list `.txt` file (filename must contain "tfs", e.g. `hs_hgnc_tfs.txt`).
-- One `.feather` + `.tbl` pair **per TF** you want to analyze (the two
-  filenames need to share the TF's name — see `--help` on the next step if
-  yours don't follow the default naming pattern).
+- One `.feather` + `.tbl` pair **per TF** you want to analyze named
+  `motifs_plus_<TF>.genes_vs_motifs.rankings.feather` and
+  `motifs_plus_<TF>.tbl` (or `pptf_<TF>.tbl`). A prefix such as `hg38__` is
+  fine. For other names, see `--feather-regex`/`--tbl-regex` in `--help`.
 - *(Optional)* one extra, generic `.feather` + `.tbl` pair (not tied to any
   single TF) if you also want a genome-wide baseline `ctx` run.
 
@@ -66,10 +67,10 @@ Example layout:
 my_data/
 ├── my_expression.loom
 ├── my_tfs.txt
-├── TF1.genes_vs_motifs.rankings.feather
-├── TF1.tbl
-├── TF2.genes_vs_motifs.rankings.feather
-└── TF2.tbl
+├── motifs_plus_TF1.genes_vs_motifs.rankings.feather
+├── motifs_plus_TF1.tbl
+├── motifs_plus_TF2.genes_vs_motifs.rankings.feather
+└── motifs_plus_TF2.tbl
 ```
 
 ## 4. Generate your run configuration
@@ -88,6 +89,7 @@ Project name (groups related runs under artifacts/<project>/, e.g. 'canonical_tf
 Cell line (optional, e.g. 'HepG2'): HepG2
 Run ID (short name for this experiment, e.g. 'my_experiment'): my_first_run
 Number of grn replicates (grnboost2 is stochastic; run it several times for robustness) [1]:
+First replicate number (change only to split replicates across machines, e.g. 16 for 16-30) [1]:
 Number of workers [4]:
 NES threshold (used by ctx) [2.5]:
 Dask mode (used by ctx) [dask_multiprocessing]:
@@ -103,10 +105,13 @@ found and where it wrote the config — something like:
 Found loom:          my_data/my_expression.loom
 Found TF list:       my_data/my_tfs.txt
 Found 2 TF(s) with both feather+tbl: TF1, TF2
-Artifact folder:     artifacts/my_project/HepG2
-Wrote artifacts/my_project/HepG2/configs/grn_runs_2026-01-01_10-30-00.local.csv (1 row(s), seed=1..1 for reproducibility)
-Wrote artifacts/my_project/HepG2/configs/ctx_runs_2026-01-01_10-30-00.local.csv (2 rows)
+Artifact folder:     artifacts/my_project/hepg2
+Wrote artifacts/my_project/hepg2/configs/grn_runs_2026-01-01_10-30-00.local.csv (1 row(s), seed=1..1 for reproducibility)
+Wrote artifacts/my_project/hepg2/configs/ctx_runs_2026-01-01_10-30-00.local.csv (2 rows)
 ```
+
+The project and cell line are lowercased in folder names, so `HepG2`
+becomes `hepg2`.
 
 `artifacts/<project>/[<cell-line>/]configs/` is a **stable** folder — every
 time you run this, it adds a **new, timestamped file pair** there instead of
@@ -127,7 +132,7 @@ Step 4 printed the exact commands to run, under "Next steps" — copy the
 first one, it looks like:
 
 ```bash
-bash scripts/run_pyscenic_grn.sh artifacts/my_project/HepG2/configs/grn_runs_2026-01-01_10-30-00.local.csv
+bash scripts/run_pyscenic_grn.sh artifacts/my_project/hepg2/configs/grn_runs_2026-01-01_10-30-00.local.csv
 ```
 
 You'll see `pyscenic`'s own progress live on screen. This is the slowest
@@ -140,7 +145,7 @@ one-line summary per run and `[ OK ]` if everything went well.
 Same idea, with the second command from step 4's "Next steps":
 
 ```bash
-bash scripts/run_pyscenic_ctx.sh artifacts/my_project/HepG2/configs/ctx_runs_2026-01-01_10-30-00.local.csv
+bash scripts/run_pyscenic_ctx.sh artifacts/my_project/hepg2/configs/ctx_runs_2026-01-01_10-30-00.local.csv
 ```
 
 One run per TF (plus the baseline, if you have one). With the default
@@ -157,7 +162,8 @@ bash scripts/run_pyscenic_grn.sh artifacts/examples/grn_smoke_test.csv
 bash scripts/run_pyscenic_ctx.sh artifacts/examples/ctx_smoke_test.csv
 ```
 
-This downloads ~390MB the first time. It proves the pipeline runs
+This downloads ~390MB the first time. The `ctx` step can sit at `0%` for a
+few minutes before finishing: that's expected, not a hang. It proves the pipeline runs
 correctly end to end — it won't produce biologically meaningful results
 (the expression data is random noise), just a working mechanical test.
 Once you have real data, go back to [step 3](#3-put-your-data-somewhere-the-toolkit-can-find-it).
@@ -200,7 +206,8 @@ Once a small run works end to end, you can:
 - Point `--data-dir` at your real, full dataset.
 - Add `--replicates 30` (or however many) to run `grn` multiple times for a
   robustness check — see the [README](README.md#2-configuring-a-run) for
-  what that changes.
+  what that changes. To share the work between computers, add
+  `--replicate-start` so each one runs a different range.
 - Move to a proper server rather than a laptop — see the memory note in the
   README's [Notes](README.md#notes) section; a real TF list and dataset can
   need much more RAM than the quick tests above.

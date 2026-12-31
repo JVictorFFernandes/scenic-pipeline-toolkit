@@ -35,6 +35,11 @@ has no fixed random seed, so each run naturally differs) and cross each
 replicate's adjacency with every TF for ctx — e.g. --replicates 30 with 14
 TFs writes 30 grn rows and 30*14=420 ctx rows.
 
+To split replicates across machines, give each one a different range with
+--replicate-start: '--replicates 15' on one and '--replicates 15
+--replicate-start 16' on the other yield replicates (and seeds) 1-15 and
+16-30, with no duplicates.
+
 Every run of this script writes a new, timestamped pair of files into a
 stable configs/ folder — nothing is ever overwritten, so the full history of
 every config you've generated stays on disk for auditing. logs/ and outs/
@@ -64,8 +69,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-DEFAULT_FEATHER_REGEX = r"motifs_plus_([A-Za-z0-9]+)\.genes_vs_motifs\.rankings\.feather$"
-DEFAULT_TBL_REGEX = r"pptf_([A-Za-z0-9]+)\.tbl$"
+DEFAULT_FEATHER_REGEX = r"motifs_plus_([A-Za-z0-9-]+)\.genes_vs_motifs\.rankings\.feather$"
+DEFAULT_TBL_REGEX = r"(?:motifs_plus|pptf)_([A-Za-z0-9-]+)\.tbl$"
 DEFAULT_TFS_GLOB = "*tfs*.txt"
 # Readable, still-sortable timestamp for filenames, e.g. 2026-09-08_21-02-00.
 TIMESTAMP_FORMAT = "%Y-%m-%d_%H-%M-%S"
@@ -132,9 +137,14 @@ def run_interactive() -> argparse.Namespace:
     )
     project = ask("Project name (groups related runs under artifacts/<project>/, e.g. 'canonical_tfs')")
     cell_line = input("Cell line (optional, e.g. 'HepG2'): ").strip() or None
-    run_id = ask("Run ID (short name for this experiment, e.g. 'my_experiment')")
+    run_id = ask("Run ID (short name for this experiment, e.g. 'my_experiment')", validate=check_run_id)
     replicates = ask(
         "Number of grn replicates (grnboost2 is stochastic; run it several times for robustness)",
+        default="1",
+        validate=lambda v: None if v.isdigit() and int(v) > 0 else "Must be a positive integer.",
+    )
+    replicate_start = ask(
+        "First replicate number (change only to split replicates across machines, e.g. 16 for 16-30)",
         default="1",
         validate=lambda v: None if v.isdigit() and int(v) > 0 else "Must be a positive integer.",
     )
@@ -154,6 +164,7 @@ def run_interactive() -> argparse.Namespace:
         cell_line=cell_line,
         run_id=run_id,
         replicates=int(replicates),
+        replicate_start=int(replicate_start),
         no_seed=False,
         num_workers=int(num_workers),
         nes_threshold=nes_threshold,
@@ -170,6 +181,14 @@ def run_interactive() -> argparse.Namespace:
         grn_csv=None,
         ctx_csv=None,
     )
+
+
+def check_run_id(run_id: str) -> str | None:
+    """The run ID becomes part of file names (logs/, outs/), so anything
+    like '/' or a space would break them. Returns an error, or None if ok."""
+    if re.fullmatch(r"[A-Za-z0-9._-]+", run_id):
+        return None
+    return "The run ID can only have letters, numbers, '.', '_' and '-'."
 
 
 def find_one(data_dir: Path, pattern: str, kind: str, override: str | None) -> Path:
@@ -200,7 +219,13 @@ def find_tf_files(data_dir: Path, extension: str, regex: str) -> dict[str, Path]
     for path in sorted(data_dir.rglob(f"*.{extension}")):
         m = pattern.search(path.name)
         if m:
-            found[m.group(1)] = path
+            tf = m.group(1)
+            if tf in found:
+                sys.exit(
+                    f"ERROR: found more than one .{extension} file for {tf}, keep only the right one "
+                    f"in the data folder:\n  {found[tf]}\n  {path}"
+                )
+            found[tf] = path
     return found
 
 
@@ -247,6 +272,13 @@ def parse_args() -> argparse.Namespace:
         type=int,
         default=1,
         help="number of independent grn runs (default: 1). Each replicate is crossed with every TF for ctx.",
+    )
+    parser.add_argument(
+        "--replicate-start",
+        type=int,
+        default=1,
+        help="number (and seed) of the first replicate (default: 1). Use it to split replicates across "
+        "machines without repeating seeds, e.g. '--replicates 15 --replicate-start 16' for 16-30.",
     )
     parser.add_argument(
         "--no-seed",
@@ -300,20 +332,26 @@ def parse_args() -> argparse.Namespace:
         if args.outs_dir is None:
             args.outs_dir = str(artifact_dir_for(args.project, args.cell_line) / "outs")
 
+    run_id_error = check_run_id(args.run_id)
+    if run_id_error:
+        parser.error(f"--run-id: {run_id_error}")
     if args.replicates < 1:
         parser.error("--replicates must be a positive integer.")
+    if args.replicate_start < 1:
+        parser.error("--replicate-start must be a positive integer.")
 
     return args
 
 
-def replicate_run_ids(run_id: str, replicates: int) -> list[str]:
-    """Returns the run_id for each replicate. With replicates=1, the plain
-    run_id is used unchanged (so single-replicate output filenames don't
-    change); with more, each gets a zero-padded '_repNN' suffix."""
-    if replicates == 1:
-        return [run_id]
-    width = max(2, len(str(replicates)))
-    return [f"{run_id}_rep{i:0{width}d}" for i in range(1, replicates + 1)]
+def replicate_run_ids(run_id: str, replicates: int, start: int = 1) -> dict[int, str]:
+    """Returns {replicate number: run_id}, numbered from `start`. A single
+    replicate starting at 1 keeps the plain run_id (so its output filenames
+    don't change); otherwise each gets a zero-padded '_repNN' suffix."""
+    if replicates == 1 and start == 1:
+        return {1: run_id}
+    last = start + replicates - 1
+    width = max(2, len(str(last)))
+    return {i: f"{run_id}_rep{i:0{width}d}" for i in range(start, last + 1)}
 
 
 def main():
@@ -352,14 +390,22 @@ def main():
             print(f"WARNING: found a baseline .tbl ({baseline_tbl}) but no baseline .feather — skipping the 'motifs_only' row.", file=sys.stderr)
             baseline_tbl = None
 
+    # The run scripts split rows on every comma (plain bash, no CSV quoting).
+    used_paths = [loom_path, tfs_path, args.outs_dir, baseline_feather, baseline_tbl]
+    used_paths += [files[tf] for tf in tfs_with_both for files in (feather_by_tf, tbl_by_tf)]
+    for path in used_paths:
+        if path and re.search(r'[,"\n]', str(path)):
+            sys.exit(f"ERROR: file and folder names can't contain commas or quotes, please rename: {path}")
+
     print(f"\nFound loom:          {loom_path}")
     print(f"Found TF list:       {tfs_path}")
     print(f"Found {len(tfs_with_both)} TF(s) with both feather+tbl: {', '.join(tfs_with_both)}")
     if baseline_feather:
         print(f"Found baseline (motifs_only) feather+tbl: {baseline_feather.name} + {baseline_tbl.name}")
 
-    rep_ids = replicate_run_ids(args.run_id, args.replicates)
-    if args.replicates > 1:
+    replicates = replicate_run_ids(args.run_id, args.replicates, args.replicate_start)
+    rep_ids = list(replicates.values())
+    if rep_ids != [args.run_id]:
         print(f"Generating {args.replicates} grn replicate(s): {', '.join(rep_ids)}")
 
     # Every run adds a new timestamped file pair to a stable per-project
@@ -388,14 +434,14 @@ def main():
         # once read by bash's comma-only `IFS=',' read`, corrupting it.
         writer = csv.writer(fh, lineterminator="\n")
         writer.writerow(["run_id", "loom_path", "tfs_path", "output_path", "num_workers", "method", "seed"])
-        for i, rep_id in enumerate(rep_ids, start=1):
+        for i, rep_id in replicates.items():
             grn_output = f"{args.outs_dir}/adj/{rep_id}.tsv"
             seed = "" if args.no_seed else i
             writer.writerow([rep_id, loom_path, tfs_path, grn_output, args.num_workers, args.method, seed])
     if args.no_seed:
         print(f"Wrote {grn_csv_path} ({len(rep_ids)} row(s), no seed — each run will use pyscenic's own random seed)")
     else:
-        print(f"Wrote {grn_csv_path} ({len(rep_ids)} row(s), seed=1..{len(rep_ids)} for reproducibility)")
+        print(f"Wrote {grn_csv_path} ({len(rep_ids)} row(s), seed={min(replicates)}..{max(replicates)} for reproducibility)")
 
     ctx_csv_path.parent.mkdir(parents=True, exist_ok=True)
     n_ctx_rows = 0
