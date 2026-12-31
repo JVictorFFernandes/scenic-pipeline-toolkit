@@ -41,6 +41,11 @@ if [ ! -f "$CONFIG_CSV" ]; then
     exit 2
 fi
 
+# Skipped on --dry-run, which must work without pyscenic installed.
+if [ "$DRY_RUN" -eq 0 ] && ! pyscenic_preflight; then
+    exit 2
+fi
+
 # generate_configs.py writes CSVs into .../<project>/<cell-line>/configs/;
 # logs go into .../<project>/<cell-line>/logs/, a sibling of that configs/
 # folder (not one global logs/) — so everything about one project/cell-line
@@ -117,7 +122,7 @@ while IFS=',' read -r run_id tf_name adj_path feather_path tbl_path loom_path ne
             STATUS="DRY_RUN"
         else
             log_info "[$run_id] running: ${CMD[*]}"
-            if run_and_log "$LOGFILE" -- "${CMD[@]}"; then
+            if run_and_log "$LOGFILE" -- "${PYSCENIC_ENV[@]}" "${CMD[@]}"; then
                 if validate_csv_output "$output_path" "TF" "MotifID" "AUC"; then
                     STATUS="OK"
                     NREGULONS="$VALIDATE_NROWS"

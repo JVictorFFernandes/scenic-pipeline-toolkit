@@ -219,6 +219,11 @@ For any `FAIL_*`, check `<grn|ctx>_<run_id>.log` in the `logs/` folder next
 to the config CSV you ran (see [Telemetry](#telemetry)) for the full
 `pyscenic` stdout/stderr.
 
+Before the first row, both scripts check that `pyscenic` itself starts, and
+stop right away (exit code 2) if it doesn't. If the error mentions
+`CXXABI_... not found`, re-run the installer: it repairs the environment in
+place.
+
 ## 7. Smoke test with real AERTSLAB files (optional)
 
 Validates the full grn+ctx pipeline using the official cisTarget databases
@@ -273,6 +278,10 @@ data/, downloads/                     input data (not versioned, see .gitignore)
 - `pyscenic 0.12.1` (2022) uses `np.object`/`np.bool`/`np.int`, removed by
   NumPy 1.24 — the installer pins `numpy==1.23.5` + `numba==0.56.4` +
   `llvmlite==0.39.1`. Don't upgrade numpy in that environment.
+- pip's `numba`/`llvmlite` load the system's `libstdc++` first, which crashes
+  `pyscenic` (`CXXABI_1.3.15 not found`) on machines where it's older than the
+  conda one. The installer and the run scripts preload the environment's own
+  copy (`LD_PRELOAD`), so nothing needs to be set by hand.
 - `pyscenic grn` (via `arboreto`) breaks on Dask's `dask-expr` backend
   (default since 2024.03.0) — the installer pins `dask==2023.5.0` +
   `distributed==2023.5.0`. Don't upgrade dask in that environment either.

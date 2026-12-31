@@ -115,6 +115,43 @@ run_and_log() {
     return $rc
 }
 
+# pyscenic_preflight
+# Confirms 'pyscenic' actually starts before a (possibly days-long) batch, so
+# a broken environment fails once, up front, instead of on every CSV row.
+#
+# Also sets PYSCENIC_ENV, the prefix every pyscenic call must be run with.
+# It preloads the conda environment's own libstdc++: pip-installed
+# numba/llvmlite otherwise load the SYSTEM one first, and on machines where
+# that is older, ICU (via sqlite3/loompy) then dies with "CXXABI_1.3.15 not
+# found". The path comes from the pyscenic binary itself rather than from
+# conda's activate.d hook, so it doesn't depend on how the shell was set up.
+PYSCENIC_ENV=(env)
+pyscenic_preflight() {
+    local bin lib output
+    if ! bin=$(command -v pyscenic); then
+        log_error "'pyscenic' not found on PATH. Run 'conda activate scenic' first."
+        return 1
+    fi
+
+    lib="$(dirname "$(dirname "$bin")")/lib/libstdc++.so.6"
+    if [ -e "$lib" ]; then
+        PYSCENIC_ENV=(env "LD_PRELOAD=$lib${LD_PRELOAD:+:$LD_PRELOAD}")
+    fi
+
+    log_info "Checking that pyscenic starts ($bin)..."
+    if ! output=$("${PYSCENIC_ENV[@]}" pyscenic --help 2>&1 < /dev/null); then
+        log_error "pyscenic can't start, so no run was attempted. Last lines of the error:"
+        tail -n 5 <<< "$output" >&2
+        if [[ "$output" == *CXXABI* || "$output" == *GLIBCXX* ]]; then
+            log_error "This is a libstdc++ conflict. Re-run scripts/install/install_pyscenic_pycistarget.sh to repair the environment."
+        else
+            log_error "Run scripts/install/verify_installation.sh to diagnose the environment."
+        fi
+        return 1
+    fi
+    return 0
+}
+
 # nproc_check <num_workers>
 # Only warns (doesn't block) if num_workers exceeds the cores available.
 nproc_check() {

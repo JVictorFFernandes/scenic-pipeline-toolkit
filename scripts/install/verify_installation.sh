@@ -67,6 +67,14 @@ if [ -d "$ENV_PYSCENIC_PREFIX" ]; then
     pass "conda environment '$ENV_PYSCENIC' exists ($ENV_PYSCENIC_PREFIX)"
     conda activate "$ENV_PYSCENIC_PREFIX"
 
+    # Without these, pyscenic may crash with "CXXABI_1.3.15 not found" on
+    # machines whose system libstdc++ is older than the environment's.
+    if [ -e "$CONDA_PREFIX/lib/libstdc++.so.6" ] && [ -f "$CONDA_PREFIX/etc/conda/activate.d/libstdcxx_preload.sh" ]; then
+        pass "libstdc++ preload hook is installed"
+    else
+        fail "libstdc++ preload hook is missing (re-run install_pyscenic_pycistarget.sh to add it)"
+    fi
+
     if pyscenic --help >/dev/null 2>&1; then
         pass "'pyscenic' command works"
     else

@@ -47,6 +47,8 @@ LLVMLITE_SPEC="llvmlite==0.39.1"
 DASK_SPEC="dask[dataframe]==2023.5.0"
 DISTRIBUTED_SPEC="distributed==2023.5.0"
 
+LIBSTDCXX_HOOK="libstdcxx_preload.sh"
+
 log() { echo -e "\n=== $* ==="; }
 
 # ---------------------------------------------------------------------------
@@ -129,8 +131,30 @@ log "3/6 Conda environment '$ENV_PYSCENIC' (Python $PYTHON_VERSION_PYSCENIC)"
 if [ -d "$ENV_PYSCENIC_PREFIX" ]; then
     echo "Environment '$ENV_PYSCENIC' already exists at $ENV_PYSCENIC_PREFIX, skipping creation."
 else
-    mamba create -p "$ENV_PYSCENIC_PREFIX" -y -c conda-forge "python=$PYTHON_VERSION_PYSCENIC" pip "$SETUPTOOLS_SPEC" wheel
+    mamba create -p "$ENV_PYSCENIC_PREFIX" -y -c conda-forge "python=$PYTHON_VERSION_PYSCENIC" pip "$SETUPTOOLS_SPEC" wheel libstdcxx-ng
 fi
+
+# pip's numba/llvmlite load the SYSTEM libstdc++ first; where that is older
+# than the environment's, ICU (via sqlite3/loompy) then fails to load with
+# "CXXABI_1.3.15 not found". Preload the environment's own copy whenever it's
+# activated. The run_pyscenic_*.sh scripts also do this by themselves; the
+# hook covers calling pyscenic/python by hand.
+if [ ! -e "$ENV_PYSCENIC_PREFIX/lib/libstdc++.so.6" ]; then
+    mamba install -p "$ENV_PYSCENIC_PREFIX" -y -c conda-forge libstdcxx-ng
+fi
+mkdir -p "$ENV_PYSCENIC_PREFIX/etc/conda/activate.d" "$ENV_PYSCENIC_PREFIX/etc/conda/deactivate.d"
+cat > "$ENV_PYSCENIC_PREFIX/etc/conda/activate.d/$LIBSTDCXX_HOOK" <<'EOF'
+export SCENIC_OLD_LD_PRELOAD="${LD_PRELOAD:-}"
+export LD_PRELOAD="$CONDA_PREFIX/lib/libstdc++.so.6${LD_PRELOAD:+:$LD_PRELOAD}"
+EOF
+cat > "$ENV_PYSCENIC_PREFIX/etc/conda/deactivate.d/$LIBSTDCXX_HOOK" <<'EOF'
+if [ -n "${SCENIC_OLD_LD_PRELOAD:-}" ]; then
+    export LD_PRELOAD="$SCENIC_OLD_LD_PRELOAD"
+else
+    unset LD_PRELOAD
+fi
+unset SCENIC_OLD_LD_PRELOAD
+EOF
 
 conda activate "$ENV_PYSCENIC_PREFIX"
 
